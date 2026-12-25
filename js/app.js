@@ -159,6 +159,7 @@ const defaultState = () => ({
   log: [],
   winner: null,
   winnerDismissed: false,
+  victoryShown: false,       // le narrateur a lu les dernières morts, place à la victoire
 });
 
 let S = defaultState();
@@ -169,10 +170,14 @@ function byId(id) { return S.players.find(p => p.id === id); }
 function alivePlayers() { return S.players.filter(p => p.alive); }
 function campOf(p) { return p.camp || roleById[p.roleId]?.camp || 'village'; }
 function isWolfSide(p) { return campOf(p) === 'loups' || p.roleId === 'loup_blanc'; }
+function isWolfRole(id) { return roleById[id].camp === 'loups' || id === 'loup_blanc'; }
 function roleInPlay(id) { return S.players.some(p => p.roleId === id); }
 function roleAlive(id) { return S.players.some(p => p.roleId === id && p.alive); }
+// Rôles villageois : plus aucun pouvoir une fois l'Ancien tué par le village.
+function villagePower(id) { return S.flags.ancienPowersLost ? undefined : playerWithRole(id); }
 function playerWithRole(id) { return S.players.find(p => p.roleId === id && p.alive); }
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function gameStarted() { return !!S.night && S.nightNumber > 0 && S.players.length > 0; }
 function contextLabel() {
   if (S.phase === 'night') return `Nuit ${S.nightNumber}`;
   return `Jour ${S.dayCount}`;
@@ -197,6 +202,7 @@ const CAUSE_LABEL = {
   loup_blanc: 'tué(e) par le Loup Blanc',
   sorciere: 'empoisonné(e) par la Sorcière',
   vote: 'éliminé(e) par le vote du village',
+  bouc: 'éliminé(e) à la place des autres (égalité au vote)',
   chasseur: 'abattu(e) par le Chasseur',
   chagrin: 'mort(e) de chagrin (amoureux)',
   rouille: 'mort de l’épée rouillée du Chevalier',
@@ -302,6 +308,10 @@ function timerReset(key, secs) {
   clearInterval(t.handle); t.running = false; t.remaining = secs ?? t.total; t.total = secs ?? t.total;
   timerPaint(key);
 }
+// Met tous les minuteurs en pause (changement de phase : rien ne doit sonner la nuit).
+function stopTimers() {
+  Object.values(timers).forEach(t => { clearInterval(t.handle); t.running = false; });
+}
 function timerAdd(key, secs) { const t = timers[key]; if (!t) return; t.remaining += secs; timerPaint(key); }
 function timerPaint(key) {
   const el = document.getElementById(`timer-${key}`);
@@ -352,7 +362,7 @@ function buildNight() {
     say: 'Voleur, réveille-toi. Je te présente les deux cartes du milieu. Tu peux échanger ta carte contre l’une d’elles.',
     help: 'Si les deux cartes du milieu sont des Loups-Garous, il DOIT échanger. Si son rôle change, mettez-le à jour ci-dessous.' });
 
-  if (roleAlive('comedien') && (S.flags.comedienNights || 0) < 3) add({ key: 'comedien', roleId: 'comedien', ui: 'comedien',
+  if (villagePower('comedien') && (S.flags.comedienNights || 0) < 3) add({ key: 'comedien', roleId: 'comedien', ui: 'comedien',
     say: 'Comédien, réveille-toi. Choisis l’un des pouvoirs mis de côté.',
     help: 'Le Comédien utilise ce pouvoir jusqu’à la prochaine nuit, puis la carte est défaussée. Appelez-le au moment adéquat si son pouvoir choisi agit la nuit.' });
 
@@ -376,15 +386,15 @@ function buildNight() {
     say: 'Les Deux Sœurs, réveillez-vous et reconnaissez-vous.',
     help: 'Vous pourrez les réveiller de temps en temps (nuits suivantes) pour qu’elles se concertent en silence.' });
 
-  if (roleAlive('salvateur')) add({ key: 'salvateur', roleId: 'salvateur', ui: 'pick', allowSelf: true,
+  if (villagePower('salvateur')) add({ key: 'salvateur', roleId: 'salvateur', ui: 'pick', allowSelf: true,
     say: 'Salvateur, réveille-toi. Qui veux-tu protéger cette nuit ?',
     help: 'Il ne peut pas protéger la même personne deux nuits de suite. La protection ne vaut que contre l’attaque des loups.' });
 
-  if (roleAlive('voyante')) add({ key: 'voyante', roleId: 'voyante', ui: 'voyante',
+  if (villagePower('voyante')) add({ key: 'voyante', roleId: 'voyante', ui: 'voyante',
     say: 'Voyante, réveille-toi. Désigne le joueur dont tu veux connaître la véritable identité.',
     help: null });
 
-  if (roleAlive('renard') && !S.flags.renardLost) add({ key: 'renard', roleId: 'renard', ui: 'renard',
+  if (villagePower('renard') && !S.flags.renardLost) add({ key: 'renard', roleId: 'renard', ui: 'renard',
     say: 'Renard, réveille-toi. Veux-tu flairer un groupe de trois joueurs ?',
     help: 'Il désigne un joueur : vous répondez OUI si ce joueur ou l’un de ses deux voisins vivants est un Loup-Garou. Si la réponse est NON, il perd son pouvoir.' });
 
@@ -392,7 +402,7 @@ function buildNight() {
   if (wolves.length) add({ key: 'loups', icon: '🐺', title: 'Les Loups-Garous', ui: 'pick', optional: true, briefRoleId: 'loup',
     say: 'Loups-Garous, réveillez-vous et désignez votre victime.',
     help: `Loups à appeler : ${wolves.map(p => p.name).join(', ')}.` +
-      (roleAlive('petite_fille') ? ' 👧 La Petite Fille peut espionner discrètement.' : '') });
+      (villagePower('petite_fille') ? ' 👧 La Petite Fille peut espionner discrètement.' : '') });
 
   if (roleAlive('infect_pere') && !S.flags.infectUsed && wolves.length) add({ key: 'infect', roleId: 'infect_pere', ui: 'infect',
     say: 'Infect Père des Loups, veux-tu infecter la victime ?',
@@ -406,7 +416,7 @@ function buildNight() {
     say: 'Loup Blanc, réveille-toi seul. Veux-tu dévorer un Loup-Garou ?',
     help: 'Une nuit sur deux, il peut éliminer un loup.' });
 
-  if (roleAlive('sorciere') && !S.flags.ancienPowersLost) add({ key: 'sorciere', roleId: 'sorciere', ui: 'sorciere',
+  if (villagePower('sorciere')) add({ key: 'sorciere', roleId: 'sorciere', ui: 'sorciere',
     say: 'Sorcière, réveille-toi. Voici la victime des loups. Veux-tu utiliser une potion ?',
     help: null });
 
@@ -414,7 +424,7 @@ function buildNight() {
     say: 'Joueur de Flûte, réveille-toi. Charme deux nouveaux joueurs.',
     help: 'Touchez ensuite les joueurs charmés : ils se réveillent et se reconnaissent entre charmés.' });
 
-  if (roleAlive('corbeau')) add({ key: 'corbeau', roleId: 'corbeau', ui: 'pick', optional: true,
+  if (villagePower('corbeau')) add({ key: 'corbeau', roleId: 'corbeau', ui: 'pick', optional: true,
     say: 'Corbeau, réveille-toi. Désigne le joueur qui aura deux voix de plus contre lui au réveil.',
     help: null });
 
@@ -431,14 +441,39 @@ function buildNight() {
 // infection), mais ni la potion de mort, ni le chagrin d'amour.
 function isProtected(id) { return id != null && S.night?.actions.salvateur === id; }
 
+// Le Renard flaire le joueur désigné et ses deux voisins vivants.
+function renardGroup(id) {
+  const alive = alivePlayers();
+  const i = alive.findIndex(p => p.id === id);
+  return i < 0 ? [] : [alive[(i - 1 + alive.length) % alive.length], alive[i], alive[(i + 1) % alive.length]];
+}
+
+// Journal des choix de la nuit, écrit une seule fois quand ils sont définitifs.
+function logNightChoices() {
+  const A = S.night.actions;
+  const name = id => byId(id)?.name;
+  if (A.cupidon?.length) addLog(`💘 Amoureux : ${A.cupidon.map(name).join(' ❤️ ')}`);
+  if (A.enfant_sauvage != null) addLog(`🐒 Modèle de l'Enfant Sauvage : ${name(A.enfant_sauvage)}`);
+  if (A.chien_loup === 'loups') addLog(`🐕 Le Chien-Loup (${S.players.find(p => p.roleId === 'chien_loup')?.name}) rejoint les Loups-Garous.`);
+  if (A.chien_loup === 'village') addLog('🐕 Le Chien-Loup reste dans le camp du Village.');
+  if (A.salvateur != null) addLog(`🛡️ Protégé cette nuit : ${name(A.salvateur)}`);
+  if (A.loups != null) addLog(`🐺 Les loups attaquent ${name(A.loups)}`);
+}
+
 function resolveNight() {
   const A = S.night.actions;
   S.announce = { deaths: [], queue: [] };
 
-  // Si le narrateur est revenu en arrière pour changer la protection, un pouvoir
-  // dépensé sur un joueur finalement protégé n'a servi à rien : on le rend.
-  if (isProtected(A.infectTarget)) { A.infectTarget = null; S.flags.infectUsed = false; }
-  if (isProtected(A.sorciereSave)) { A.sorciereSave = null; S.flags.sorciereVieUsed = false; }
+  // Si le narrateur est revenu en arrière et a changé la cible ou la protection,
+  // un pouvoir dépensé pour rien est rendu.
+  if (A.infectTarget != null && (A.infectTarget !== A.loups || isProtected(A.infectTarget))) {
+    A.infectTarget = null; S.flags.infectUsed = false;
+  }
+  if (A.sorciereSave != null && (![A.loups, A.gml].includes(A.sorciereSave) || isProtected(A.sorciereSave) || A.sorciereSave === A.infectTarget)) {
+    A.sorciereSave = null; S.flags.sorciereVieUsed = false;
+  }
+  if (A.renard != null && !renardGroup(A.renard).some(isWolfSide)) S.flags.renardLost = true;
+  logNightChoices();
 
   if (A.salvateur != null) S.flags.lastProtected = A.salvateur; else S.flags.lastProtected = null;
   if (roleAlive('comedien')) S.flags.comedienNights = (S.flags.comedienNights || 0) + 1;
@@ -533,7 +568,7 @@ function killPlayer(id, cause) {
     if (S.flags.ancienPowersLost) Q.push({ type: 'info', text: `🏹 ${p.name} était Chasseur, mais les pouvoirs des villageois sont perdus (mort de l'Ancien) : pas de tir.` });
     else Q.push({ type: 'chasseur', playerId: id, text: `🏹 ${p.name} était Chasseur : il tire une dernière balle ! Qui abat-il ?` });
   }
-  if (p.roleId === 'chevalier' && (cause === 'loups' || cause === 'gml')) {
+  if (p.roleId === 'chevalier' && !S.flags.ancienPowersLost && (cause === 'loups' || cause === 'gml')) {
     Q.push({ type: 'chevalier', playerId: id, text: `⚔️ ${p.name} était le Chevalier à l'Épée Rouillée : le premier Loup-Garou à sa gauche est contaminé et mourra la nuit prochaine. Choisissez ce loup (ne rien annoncer au village).` });
   }
   if (p.roleId === 'ancien' && ['vote', 'sorciere', 'chasseur'].includes(cause) && !S.flags.ancienPowersLost) {
@@ -552,20 +587,35 @@ function killPlayer(id, cause) {
 
 // ————————————————————————— Victoire —————————————————————————
 function checkVictory() {
-  if (S.winner) return;
+  if (!S.winner) {
+    const w = findWinner();
+    if (w && !(S.flags.ignoredWinners || []).includes(w)) S.winner = w;
+  }
+  // Partie finie : plus besoin de successeur ni de contamination, on ne garde que les infos
+  if (S.winner && !S.winnerDismissed) S.announce.queue = S.announce.queue.filter(q => q.type === 'info');
+}
+
+function findWinner() {
   const alive = alivePlayers();
-  if (!alive.length) { S.winner = 'personne'; return; }
+  if (!alive.length) return 'personne';
+  // Le Chasseur n'a pas encore tiré : sa balle peut changer l'issue
+  if (S.announce.queue.some(q => q.type === 'chasseur')) return null;
   const wolves = alive.filter(isWolfSide);
   const flute = alive.find(p => p.roleId === 'joueur_flute');
 
   const lovers = S.players.filter(p => p.lover);
-  if (lovers.length === 2 && alive.length === 2 && alive.every(p => p.lover)) { S.winner = 'amoureux'; return; }
-  if (alive.length === 1 && alive[0].roleId === 'loup_blanc') { S.winner = 'loup_blanc'; return; }
-  if (flute && alive.filter(p => p.id !== flute.id).every(p => p.charmed)) { S.winner = 'flute'; return; }
+  if (lovers.length === 2 && alive.length === 2 && alive.every(p => p.lover)) return 'amoureux';
+  if (alive.length === 1 && alive[0].roleId === 'loup_blanc') return 'loup_blanc';
+  if (flute && alive.filter(p => p.id !== flute.id).every(p => p.charmed)) return 'flute';
   const soloAlive = alive.some(p => roleById[p.roleId].camp === 'solo' && p.roleId !== 'ange');
-  if (!wolves.length && !soloAlive) { S.winner = 'village'; return; }
-  if (wolves.length && alive.every(isWolfSide)) { S.winner = 'loups'; return; }
+  if (!wolves.length && !soloAlive) return 'village';
+  // Le Loup Blanc doit finir seul : tant qu'il vit parmi les loups, la partie continue
+  if (wolves.length && alive.every(isWolfSide) && !alive.some(p => p.roleId === 'loup_blanc')) return 'loups';
+  return null;
 }
+
+// Écran où le narrateur annonce les morts (aube ou résultat du vote).
+function onAnnounceScreen() { return S.phase === 'morning' || (S.phase === 'day' && S.day?.stage === 'result'); }
 
 const WINNER_INFO = {
   village: { icon: '🏆', title: 'Victoire du Village !', text: 'Tous les Loups-Garous ont été éliminés.' },
@@ -581,13 +631,18 @@ const WINNER_INFO = {
 const actions = {
   // ——— Navigation générale ———
   newGame() {
+    if (gameStarted()) askConfirm('Une partie est en cours. L’abandonner et en commencer une nouvelle ?', 'doNewGame');
+    else actions.doNewGame();
+  },
+  doNewGame() {
+    stopTimers();
     const keep = S.settings;
     S = defaultState(); S.settings = keep; S.screen = 'players'; update();
   },
-  resumeGame() { S.screen = 'game'; update(); },
+  resumeGame() { S.screen = gameStarted() ? 'game' : 'players'; update(); },
   goHome() { S.screen = 'home'; update(); },
   resetAll() { askConfirm('Abandonner la partie en cours et tout effacer ?', 'doResetAll'); },
-  doResetAll() { const keep = S.settings; S = defaultState(); S.settings = keep; update(); },
+  doResetAll() { stopTimers(); const keep = S.settings; S = defaultState(); S.settings = keep; update(); },
   confirmYes() { const c = confirmBox; confirmBox = null; if (c && actions[c.action]) actions[c.action](c.arg); else render(); },
   confirmNo() { confirmBox = null; render(); },
   setTab(tab) { S.tab = tab; update(); },
@@ -622,11 +677,12 @@ const actions = {
   },
   // Nouvelle partie avec la même table (depuis l'écran de victoire ou l'accueil)
   nextGame() {
+    stopTimers();
     archiveGame();
     resetPlayersForNewGame();
     S.phase = 'night'; S.nightNumber = 0; S.dayCount = 0;
     S.night = null; S.day = null; S.announce = { deaths: [], queue: [] };
-    S.flags = {}; S.log = []; S.winner = null; S.winnerDismissed = false; S.historySaved = false;
+    S.flags = {}; S.log = []; S.winner = null; S.winnerDismissed = false; S.victoryShown = false; S.historySaved = false;
     S.screen = 'players';
     toast('🔁 Même table ! Ajoutez ou retirez des joueurs, puis continuez.');
     update();
@@ -737,6 +793,7 @@ const actions = {
   toDeal() {
     const total = Object.values(S.roleCounts).reduce((a, b) => a + b, 0);
     if (total !== S.players.length) { toast(`Il faut exactement ${S.players.length} cartes (actuellement ${total}).`); return; }
+    if (!Object.keys(S.roleCounts).some(isWolfRole)) { toast('Ajoutez au moins un Loup-Garou.'); return; }
     // L'ordre de table n'est demandé que si un rôle utilise les voisins
     const needsSeating = ['renard', 'montreur_ours', 'chevalier'].some(id => S.roleCounts[id]);
     if (needsSeating && !S.seatingDone) { S.screen = 'seating'; S.seatTemp = []; S.afterSeating = true; update(); return; }
@@ -760,12 +817,14 @@ const actions = {
   backToRoles() { S.screen = 'roles'; update(); },
   startGame() {
     if (S.players.some(p => !p.roleId)) { toast('Tous les joueurs doivent avoir une carte.'); return; }
+    // (avec le Voleur, les loups peuvent être parmi les deux cartes du milieu)
+    if (!S.players.some(p => isWolfRole(p.roleId) || p.roleId === 'voleur')) { toast('Aucun Loup-Garou distribué : vérifiez les cartes.'); return; }
     rememberPlayers(S.players.map(p => p.name));
     rememberLastSetup();
     // Groupes du Sectaire : info au lancement
     S.players.forEach(p => { p.alive = true; });
     S.phase = 'night'; S.nightNumber = 1; S.dayCount = 0;
-    S.flags = {}; S.log = []; S.winner = null; S.winnerDismissed = false; S.historySaved = false;
+    S.flags = {}; S.log = []; S.winner = null; S.winnerDismissed = false; S.victoryShown = false; S.historySaved = false;
     addLog(`🎲 Début de partie : ${S.players.length} joueurs — ${Object.entries(S.roleCounts).map(([id, n]) => `${roleById[id].name}${n > 1 ? ' ×' + n : ''}`).join(', ')}`);
     buildNight();
     S.screen = 'game'; S.tab = 'flow';
@@ -789,36 +848,20 @@ const actions = {
   nightSkip() {
     const step = curStep(); if (!step) return;
     S.night.actions[step.key] = null;
-    if (step.ui === 'pickMulti' || step.ui === 'flute') S.night.temp = [];
     actions.nightNext();
   },
   nightNext() {
     const step = curStep(); if (!step) return;
     // Validation / effets de l'étape courante
-    if (step.ui === 'pickMulti' && step.key === 'cupidon') {
-      if (S.night.temp.length !== 2) { toast('Sélectionnez 2 amoureux (ou passez l’étape).'); return; }
+    if (step.key === 'cupidon') {
+      if (S.night.temp.length !== 2) { toast('Sélectionnez 2 amoureux.'); return; }
       // Repart de zéro : si Cupidon corrige son choix via ←, l'ancien couple est oublié
       S.players.forEach(p => { p.lover = S.night.temp.includes(p.id); });
-      addLog(`💘 Amoureux : ${S.night.temp.map(id => byId(id)?.name).join(' ❤️ ')}`);
-      S.night.temp = [];
     }
-    if (step.ui === 'flute') {
-      S.night.actions.flute = [...S.night.temp];
-      S.night.temp = [];
-    }
-    if (step.key === 'enfant_sauvage' && S.night.actions.enfant_sauvage != null) {
-      S.flags.modelId = S.night.actions.enfant_sauvage;
-      addLog(`🐒 Modèle de l'Enfant Sauvage : ${byId(S.flags.modelId)?.name}`);
-    }
-    if (step.key === 'salvateur' && S.night.actions.salvateur != null) {
-      addLog(`🛡️ Protégé cette nuit : ${byId(S.night.actions.salvateur)?.name}`);
-    }
-    if (step.key === 'loups' && S.night.actions.loups != null) {
-      addLog(`🐺 Les loups attaquent ${byId(S.night.actions.loups)?.name}`);
-    }
-    if (S.night.idx < S.night.steps.length - 1) { S.night.idx++; update(); }
+    if (step.key === 'enfant_sauvage') S.flags.modelId = S.night.actions.enfant_sauvage ?? null;
+    goToStep(S.night.idx + 1);
   },
-  nightPrev() { if (S.night.idx > 0) { S.night.idx--; update(); } },
+  nightPrev() { goToStep(S.night.idx - 1); },
   voleurSwap(roleId) {
     const p = playerWithRole('voleur'); if (!p) return;
     p.roleId = roleId;
@@ -830,15 +873,14 @@ const actions = {
     update();
   },
   chienLoupChoice(choice) {
-    const p = playerWithRole('chien_loup'); if (!p) return;
-    if (choice === 'loups') { p.camp = 'loups'; addLog(`🐕 Le Chien-Loup (${p.name}) rejoint les Loups-Garous.`); }
-    else { addLog('🐕 Le Chien-Loup reste dans le camp du Village.'); }
-    S.night.actions.chien_loup = choice;
-    actions.nightNext();
-  },
-  renardAnswer(arg) {
-    const step = curStep(); if (!step) return;
-    if (arg === 'lost') S.flags.renardLost = true;
+    const p = playerWithRole('chien_loup');
+    if (!p) { actions.nightNext(); return; } // éliminé à la main entre-temps
+    if (choice === 'loups') p.camp = 'loups'; else delete p.camp;
+    // Reconstruit la suite de la nuit : il fait désormais partie (ou non) des loups à appeler
+    const done = { ...S.night.actions, chien_loup: choice };
+    buildNight();
+    S.night.actions = done;
+    S.night.idx = S.night.steps.findIndex(s => s.key === 'chien_loup');
     actions.nightNext();
   },
   infectChoice(arg) {
@@ -847,7 +889,9 @@ const actions = {
       if (victim == null) { toast('Aucune victime des loups à infecter.'); return; }
       S.flags.infectUsed = true;
       S.night.actions.infectTarget = victim;
-      addLog(`🧟 L'Infect Père des Loups infecte ${byId(victim)?.name}`);
+    } else if (S.night.actions.infectTarget != null) { // revient sur sa décision via ←
+      S.night.actions.infectTarget = null;
+      S.flags.infectUsed = false;
     }
     actions.nightNext();
   },
@@ -904,15 +948,17 @@ const actions = {
     update();
   },
   skipCaptain() { addLog('👑 Pas de Capitaine élu.'); S.day.stage = 'debat'; update(); },
-  toVote() { S.day.stage = 'vote'; timerReset('vote', S.settings.voteSec); playAmbience('bell'); update(); },
-  backToDebate() { S.day.stage = 'debat'; update(); },
+  toVote() { stopTimers(); S.day.stage = 'vote'; timerReset('vote', S.settings.voteSec); playAmbience('bell'); update(); },
+  backToDebate() { stopTimers(); S.day.stage = 'debat'; update(); },
   voteResult(arg) {
+    stopTimers();
     S.announce = { deaths: [], queue: [] };
     if (arg === 'tie') {
-      const bouc = playerWithRole('bouc');
+      const bouc = villagePower('bouc');
       if (bouc) {
         S.announce.queue.push({ type: 'info', text: `🐐 Égalité ! C'est le Bouc Émissaire (${bouc.name}) qui est éliminé. Avant de partir, il désigne qui aura le droit de voter demain.` });
-        finalizeVoteKill(bouc.id);
+        finalizeVoteKill(bouc.id, 'bouc');
+        S.day.stage = 'result';
       } else if (S.players.some(p => p.capitaine && p.alive)) {
         S.day.stage = 'captainDecides';
       } else {
@@ -929,32 +975,13 @@ const actions = {
       return;
     }
     const id = +arg;
-    const p = byId(id); if (!p) return;
-    // Idiot du Village : gracié
-    if (p.roleId === 'idiot' && !S.flags.idiotRevealed && !S.flags.ancienPowersLost) {
-      S.flags.idiotRevealed = true; p.noVote = true;
-      addLog(`🤡 ${p.name} était l'Idiot du Village : il est gracié mais perd son droit de vote.`);
-      S.announce.queue.push({ type: 'info', text: `🤡 ${p.name} est l'Idiot du Village ! Le village le gracie : il reste en vie mais ne pourra plus voter.` });
-      S.day.stage = 'result';
-      update();
-      return;
-    }
-    // Servante Dévouée : avant de révéler la carte
-    const servante = playerWithRole('servante');
-    if (servante && servante.id !== id) {
-      S.day.pendingElimId = id;
-      S.day.stage = 'servante';
-      update();
-      return;
-    }
-    finalizeVoteKill(id);
-    S.day.stage = 'result';
+    if (!byId(id)) return;
+    eliminateByVote(id);
     update();
   },
   captainDecide(arg) {
     S.announce = { deaths: [], queue: [] };
-    finalizeVoteKill(+arg);
-    S.day.stage = 'result';
+    eliminateByVote(+arg);
     update();
   },
   captainNoDecide() { addLog('🤝 Le Capitaine ne tranche pas : personne n’est éliminé.'); S.day.stage = 'result'; update(); },
@@ -993,6 +1020,7 @@ const actions = {
     update();
   },
   toNight() {
+    stopTimers();
     S.nightNumber++;
     S.phase = 'night';
     S.announce = { deaths: [], queue: [] };
@@ -1004,8 +1032,12 @@ const actions = {
   },
 
   // ——— Victoire ———
-  continueAnyway() { S.winnerDismissed = true; update(); },
-  endGame() { archiveGame(); const keep = S.settings; S = defaultState(); S.settings = keep; update(); },
+  showVictory() { S.victoryShown = true; S.tab = 'flow'; stopTimers(); update(); },
+  continueAnyway() {
+    S.flags.ignoredWinners = [...(S.flags.ignoredWinners || []), S.winner];
+    S.winner = null; S.victoryShown = false; update();
+  },
+  endGame() { stopTimers(); archiveGame(); const keep = S.settings; S = defaultState(); S.settings = keep; update(); },
 
   // ——— Tableau des joueurs (admin) ———
   adminKill(id) { askConfirm(`Éliminer ${byId(+id)?.name} manuellement ?`, 'doAdminKill', id); },
@@ -1013,13 +1045,14 @@ const actions = {
     S.announce.queue = S.announce.queue || [];
     killPlayer(+id, 'manuel');
     checkVictory();
+    if (S.announce.queue.length) S.tab = 'flow'; // une suite est à régler (tir, succession…)
     update();
   },
   adminRevive(id) {
     const p = byId(+id); if (!p) return;
     p.alive = true;
     addLog(`✨ ${p.name} est ressuscité(e) par le narrateur.`);
-    S.winner = null; S.winnerDismissed = false;
+    S.winner = null; S.winnerDismissed = false; S.victoryShown = false; S.flags.ignoredWinners = [];
     update();
   },
   adminToggleCaptain(id) {
@@ -1045,8 +1078,30 @@ const actions = {
   timerReset(key) { timerReset(key, key === 'debat' ? S.settings.debateSec : S.settings.voteSec); },
 };
 
-function finalizeVoteKill(id) {
-  killPlayer(id, 'vote');
+// Le village (ou le Capitaine qui départage) a désigné ce joueur.
+function eliminateByVote(id) {
+  const p = byId(id);
+  // Idiot du Village : gracié
+  if (p.roleId === 'idiot' && !S.flags.idiotRevealed && !S.flags.ancienPowersLost) {
+    S.flags.idiotRevealed = true; p.noVote = true;
+    addLog(`🤡 ${p.name} était l'Idiot du Village : il est gracié mais perd son droit de vote.`);
+    S.announce.queue.push({ type: 'info', text: `🤡 ${p.name} est l'Idiot du Village ! Le village le gracie : il reste en vie mais ne pourra plus voter.` });
+    S.day.stage = 'result';
+    return;
+  }
+  // Servante Dévouée : avant de révéler la carte
+  const servante = villagePower('servante');
+  if (servante && servante.id !== id) {
+    S.day.pendingElimId = id;
+    S.day.stage = 'servante';
+    return;
+  }
+  finalizeVoteKill(id);
+  S.day.stage = 'result';
+}
+
+function finalizeVoteKill(id, cause = 'vote') {
+  killPlayer(id, cause);
   checkVictory();
 }
 
@@ -1088,9 +1143,21 @@ function assignBuildings() {
   order.forEach((p, i) => { p.building = i < uniques.length ? uniques[i] : 'fermier'; });
 }
 
+// Change d'étape en gardant les sélections multiples (Cupidon, Flûte), pour que ← n'efface rien.
+function goToStep(idx) {
+  const N = S.night;
+  if (!N.steps[idx]) return;
+  const isMulti = s => s.ui === 'pickMulti' || s.ui === 'flute';
+  if (isMulti(curStep())) N.actions[curStep().key] = [...N.temp];
+  N.idx = idx;
+  N.temp = isMulti(curStep()) ? [...(N.actions[curStep().key] || [])] : [];
+  update();
+}
+
 function curStep() { return S.night?.steps[S.night.idx]; }
 
 // ————————————————————————— Rendu —————————————————————————
+let lastView = null;
 function render() {
   // Ambiance visuelle selon la phase (ciel étoilé la nuit, ambre le jour)
   document.body.className = S.screen === 'game' ? `phase-${S.phase}` : 'phase-night';
@@ -1118,7 +1185,14 @@ function render() {
       </div>
     </div>`;
   if (toastMsg) html += `<div class="toast" id="toast">${esc(toastMsg)}</div>`;
+  // Simple mise à jour du même écran : on garde les volets ouverts et on ne rejoue pas l'animation d'entrée
+  const view = [S.screen, S.tab, S.phase, S.night?.idx, S.day?.stage, S.announce.queue.length, S.victoryShown, S.villageScreen, S.dealMode, S.dealShow, S.dealRevealed].join('|');
+  const same = view === lastView;
+  const open = same ? [...$app.querySelectorAll('details')].map(d => d.open) : [];
+  lastView = view;
+  $app.classList.toggle('still', same);
   $app.innerHTML = html;
+  if (same) $app.querySelectorAll('details').forEach((d, i) => { if (i in open) d.open = open[i]; });
   bindActions();
 }
 
@@ -1136,7 +1210,7 @@ function bindActions() {
 
 // ——— Accueil ———
 function renderHome() {
-  const hasGame = S.players.length > 0 && S.players.some(p => p.roleId);
+  const hasGame = gameStarted() || S.players.length > 0; // partie lancée ou en préparation
   const last = loadLastSetup();
   return `
     <div class="center" style="padding-top:6vh">
@@ -1147,7 +1221,7 @@ function renderHome() {
       <h1 class="home-title">Loup-Garou</h1>
       <p class="home-sub">Assistant du narrateur · Thiercelieux</p>
       <div class="home-rule"></div>
-      ${hasGame ? `<button class="btn-primary btn-big" data-action="resumeGame">▶️ Reprendre la partie</button>` : ''}
+      ${hasGame ? `<button class="btn-primary btn-big" data-action="resumeGame">▶️ Reprendre la ${gameStarted() ? 'partie' : 'préparation'}</button>` : ''}
       ${!hasGame && last?.players?.length ? `<button class="btn-primary btn-big" data-action="replayLast">🔁 Rejouer avec la même table (${last.players.length} joueurs)</button>` : ''}
       <button class="btn-big ${hasGame || last?.players?.length ? '' : 'btn-primary'}" data-action="newGame">🌙 Nouvelle partie</button>
       ${loadHistory().length ? `<button class="btn-big btn-ghost" data-action="toStats">📊 Historique & statistiques</button>` : ''}
@@ -1418,10 +1492,13 @@ function renderGame() {
       ? `<span class="badge badge-day">🌅 Aube</span>`
       : `<span class="badge badge-day">☀️ Jour ${S.dayCount}</span>`;
   let body = '';
-  if (S.winner && !S.winnerDismissed) body = renderVictory();
+  const q = S.announce.queue[0];
+  if (S.winner && !S.winnerDismissed && !q && (S.victoryShown || !onAnnounceScreen())) body = renderVictory();
   else if (S.tab === 'players') body = renderBoard();
   else if (S.tab === 'log') body = renderLog();
   else if (S.tab === 'help') body = renderHelp();
+  // Mort déclarée à la main en pleine nuit ou pendant le débat : on règle d'abord ses conséquences
+  else if (q && !onAnnounceScreen()) body = renderPrompt(q);
   else body = S.phase === 'night' ? renderNight() : S.phase === 'morning' ? renderMorning() : renderDay();
 
   return `
@@ -1472,6 +1549,7 @@ function pickButtons(step) {
   // (seul le Loup Blanc en a le pouvoir, lors de son réveil solitaire).
   if (step.key === 'loups' || step.key === 'gml') candidates = candidates.filter(p => !isWolfSide(p));
   if (step.key === 'salvateur' && S.flags.lastProtected != null) candidates = candidates.filter(p => p.id !== S.flags.lastProtected);
+  if (step.key === 'enfant_sauvage') candidates = candidates.filter(p => p.roleId !== 'enfant_sauvage');
   if (step.ui === 'flute') candidates = candidates.filter(p => !p.charmed && p.roleId !== 'joueur_flute');
   return `<div class="pick-list">
     ${candidates.map(p => {
@@ -1540,17 +1618,14 @@ function renderNight() {
       const sel = S.night.actions[step.key];
       let answer = '';
       if (sel != null) {
-        const alive = alivePlayers();
-        const i = alive.findIndex(p => p.id === sel);
-        const group = [alive[(i - 1 + alive.length) % alive.length], alive[i], alive[(i + 1) % alive.length]];
+        const group = renardGroup(sel);
         const hasWolf = group.some(isWolfSide);
         answer = `
           <div class="panel ${hasWolf ? 'panel-danger' : ''}">
             Groupe flairé : <b>${group.map(p => esc(p.name)).join(', ')}</b><br>
             Réponse à donner (hochement de tête) : <b style="font-size:1.2rem">${hasWolf ? '👍 OUI, un loup s’y trouve' : '👎 NON, aucun loup'}</b>
             ${hasWolf ? '<p class="small muted">Le Renard garde son pouvoir.</p>' : '<p class="small muted">Le Renard perd son pouvoir.</p>'}
-          </div>
-          <button class="btn-primary btn-big" data-action="renardAnswer" data-arg="${hasWolf ? 'kept' : 'lost'}">C'est fait →</button>`;
+          </div>`;
       }
       body = `
         <p class="small muted">Le Renard désigne un joueur (le centre du groupe de 3) :</p>
@@ -1662,6 +1737,19 @@ function nightCloseLine(step) {
   return `<div class="say-then">Puis, pour clore : <b>« ${line} »</b></div>`;
 }
 
+// Annonce d'une mort, selon sa cause.
+function deathPhrase(name, cause) {
+  switch (cause) {
+    case 'vote': return `Le village a désigné ${name}.`;
+    case 'bouc': return `Égalité ! C'est ${name} qui paie pour tout le monde.`;
+    case 'chagrin': return `Fou d'amour, ${name} meurt de chagrin.`;
+    case 'chasseur': return `Le Chasseur a tiré : ${name} s'effondre.`;
+    case 'rouille': return `Cette nuit, ${name} a succombé à une blessure d'épée rouillée.`;
+    case 'manuel': return `${name} quitte la partie.`;
+    default: return `Cette nuit, ${name} a été ${CAUSE_LABEL[cause]}.`;
+  }
+}
+
 // Ce que le narrateur doit dire à voix haute pour les annonces
 // (morts de la nuit ou résultat du vote) — rédigé mot à mot.
 function announceScript(context) {
@@ -1671,9 +1759,8 @@ function announceScript(context) {
     if (!S.announce.deaths.length) lines.push('Cette nuit, personne n’est mort ! Le village peut souffler.');
   }
   S.announce.deaths.forEach(d => {
-    const p = byId(d.id); const r = roleById[p.roleId];
-    if (context === 'morning') lines.push(`Cette nuit, ${p.name} a été ${CAUSE_LABEL[d.cause]}. Sa carte est révélée : ${p.name} était ${r.name} !`);
-    else lines.push(`Le village a désigné ${p.name}. Sa carte est révélée : ${p.name} était ${r.name} !`);
+    const p = byId(d.id);
+    lines.push(`${deathPhrase(esc(p.name), d.cause)} Sa carte est révélée : ${esc(p.name)} était ${roleById[p.roleId].name} !`);
   });
   if (context === 'vote' && !S.announce.deaths.length) lines.push('Personne n’est éliminé ce tour-ci. La méfiance grandit…');
   return `<div class="narrator-say"><span class="say-label">À dire au village</span>${lines.map(l => `<p style="margin:.35rem 0 0">« ${l} »</p>`).join('')}</div>`;
@@ -1735,29 +1822,26 @@ function renderNightOrderPreview() {
     </details>`;
 }
 
+const VICTORY_BTN = '<button class="btn-primary btn-big" data-action="showVictory">🏆 Annoncer la victoire</button>';
+
+// Suite d'une mort à régler par le narrateur (Chasseur, Capitaine, Chevalier) ou information secrète.
+function renderPrompt(q) {
+  if (q.type === 'info') return `<div class="panel panel-accent"><p>${esc(q.text)}</p>
+    <button class="btn-primary btn-big" data-action="promptDismiss">Compris →</button></div>`;
+  if (q.type === 'chevalier') return `<div class="panel panel-danger"><p>${esc(q.text)}</p>
+    ${suggestLeftWolf(q.playerId)}
+    <div class="pick-list">${alivePlayers().filter(isWolfSide).map(p => `<button class="pick-btn" data-action="promptPick" data-arg="${p.id}">${esc(p.name)}</button>`).join('')}</div>
+    <button class="btn-sm btn-ghost" data-action="promptSkip">Aucun loup à contaminer</button></div>`;
+  const hunter = q.type === 'chasseur';
+  return `<div class="panel ${hunter ? 'panel-danger' : 'panel-accent'}">${promptSay(q)}<p class="muted small">${esc(q.text)}</p>${promptPickButtons('promptPick')}
+    <button class="btn-sm btn-ghost" data-action="promptSkip">${hunter ? 'Il ne tire pas' : 'Pas de successeur'}</button></div>`;
+}
+
 // ——— Aube (annonces) ———
 function renderMorning() {
   const q = S.announce.queue[0];
   const deaths = S.announce.deaths;
-  let prompt = '';
-  if (q) {
-    if (q.type === 'info') {
-      prompt = `<div class="panel panel-accent"><p>${q.text}</p>
-        <button class="btn-primary btn-big" data-action="promptDismiss">Compris →</button></div>`;
-    } else if (q.type === 'capitaine') {
-      prompt = `<div class="panel panel-accent">${promptSay(q)}<p class="muted small">${q.text}</p>${promptPickButtons('promptPick')}
-        <button class="btn-sm btn-ghost" data-action="promptSkip">Pas de successeur</button></div>`;
-    } else if (q.type === 'chasseur') {
-      prompt = `<div class="panel panel-danger">${promptSay(q)}<p class="muted small">${q.text}</p>${promptPickButtons('promptPick')}
-        <button class="btn-sm btn-ghost" data-action="promptSkip">Il ne tire pas</button></div>`;
-    } else if (q.type === 'chevalier') {
-      const wolves = alivePlayers().filter(isWolfSide);
-      prompt = `<div class="panel panel-danger"><p>${q.text}</p>
-        ${suggestLeftWolf(q.playerId)}
-        <div class="pick-list">${wolves.map(p => `<button class="pick-btn" data-action="promptPick" data-arg="${p.id}">${esc(p.name)}</button>`).join('')}</div>
-        <button class="btn-sm btn-ghost" data-action="promptSkip">Aucun loup à contaminer</button></div>`;
-    }
-  }
+  const prompt = q ? renderPrompt(q) : '';
   const oursNote = renderOursNote();
   return `
     <h2>🌅 L'aube se lève sur Thiercelieux</h2>
@@ -1772,9 +1856,9 @@ function renderMorning() {
     ${prompt}
     ${!q ? `
       ${oursNote}
-      ${S.flags.corbeauTarget != null ? `<div class="panel small">🐦‍⬛ Annoncez : <b>${esc(byId(S.flags.corbeauTarget)?.name)}</b> a été visé(e) par le Corbeau → il/elle commence le vote avec <b>2 voix contre lui/elle</b>.</div>` : ''}
+      ${S.flags.corbeauTarget != null && byId(S.flags.corbeauTarget)?.alive ? `<div class="panel small">🐦‍⬛ Annoncez : <b>${esc(byId(S.flags.corbeauTarget)?.name)}</b> a été visé(e) par le Corbeau → il/elle commence le vote avec <b>2 voix contre lui/elle</b>.</div>` : ''}
       ${renderEventPanel()}
-      <button class="btn-primary btn-big" data-action="toDay">☀️ Passer au jour (débat & vote)</button>` : ''}
+      ${S.winner && !S.winnerDismissed ? VICTORY_BTN : '<button class="btn-primary btn-big" data-action="toDay">☀️ Passer au jour (débat & vote)</button>'}` : ''}
   `;
 }
 
@@ -1790,7 +1874,7 @@ function suggestLeftWolf(chevalierId) {
 }
 
 function renderOursNote() {
-  const ours = playerWithRole('montreur_ours');
+  const ours = villagePower('montreur_ours');
   if (!ours) return '';
   const alive = alivePlayers();
   const i = alive.findIndex(p => p.id === ours.id);
@@ -1867,14 +1951,8 @@ function renderDay() {
         </div>
       </div>`;
   } else { // result
-    let prompt = '';
-    if (q) {
-      if (q.type === 'info') prompt = `<div class="panel panel-accent"><p>${q.text}</p><button class="btn-primary btn-big" data-action="promptDismiss">Compris →</button></div>`;
-      else if (q.type === 'capitaine') prompt = `<div class="panel panel-accent">${promptSay(q)}<p class="muted small">${q.text}</p>${promptPickButtons('promptPick')}<button class="btn-sm btn-ghost" data-action="promptSkip">Pas de successeur</button></div>`;
-      else if (q.type === 'chasseur') prompt = `<div class="panel panel-danger">${promptSay(q)}<p class="muted small">${q.text}</p>${promptPickButtons('promptPick')}<button class="btn-sm btn-ghost" data-action="promptSkip">Il ne tire pas</button></div>`;
-      else if (q.type === 'chevalier') prompt = `<div class="panel panel-danger"><p>${q.text}</p><div class="pick-list">${alivePlayers().filter(isWolfSide).map(p => `<button class="pick-btn" data-action="promptPick" data-arg="${p.id}">${esc(p.name)}</button>`).join('')}</div><button class="btn-sm btn-ghost" data-action="promptSkip">Aucun loup</button></div>`;
-    }
-    const jugeAvailable = playerWithRole('juge') && !S.flags.jugeUsed && !S.flags.ancienPowersLost;
+    const prompt = q ? renderPrompt(q) : '';
+    const jugeAvailable = villagePower('juge') && !S.flags.jugeUsed;
     content = `
       <h2>📣 Résultat du vote</h2>
       ${announceScript('vote')}
@@ -1886,7 +1964,7 @@ function renderDay() {
           }).join('')
         : `<div class="no-death">Personne n'est éliminé ce tour-ci.</div>`}
       ${prompt}
-      ${!q ? `
+      ${!q && S.winner && !S.winnerDismissed ? VICTORY_BTN : !q ? `
         ${jugeAvailable ? `<button class="btn-big" data-action="jugeSecondVote">⚖️ Le Juge Bègue demande un 2e vote</button>` : ''}
         <button class="btn-primary btn-big" data-action="toNight">🌙 La nuit tombe (Nuit ${S.nightNumber + 1})</button>` : ''}`;
   }
@@ -2044,7 +2122,7 @@ function renderBoard() {
 function renderLog() {
   return `
     <h2>📜 Journal de partie</h2>
-    ${S.log.length ? [...S.log].reverse().map(l => `<div class="log-item"><span class="when">${l.when}</span>${l.msg}</div>`).join('') : '<p class="muted">Rien pour l’instant.</p>'}`;
+    ${S.log.length ? [...S.log].reverse().map(l => `<div class="log-item"><span class="when">${l.when}</span>${esc(l.msg)}</div>`).join('') : '<p class="muted">Rien pour l’instant.</p>'}`;
 }
 
 // ——— Aide ———

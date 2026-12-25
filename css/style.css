@@ -617,6 +617,7 @@ summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
 
 /* ——— Apparition des écrans ——— */
 .panel, .victory, .big-card, .death-item, .no-death { animation: rise .3s ease-out both; }
+.still :is(.panel, .victory, .big-card, .death-item, .no-death) { animation: none; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 
 @media (prefers-reduced-motion: reduce) {
