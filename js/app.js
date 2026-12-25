@@ -1742,7 +1742,7 @@ function deathPhrase(name, cause) {
   switch (cause) {
     case 'vote': return `Le village a désigné ${name}.`;
     case 'bouc': return `Égalité ! C'est ${name} qui paie pour tout le monde.`;
-    case 'chagrin': return `Fou d'amour, ${name} meurt de chagrin.`;
+    case 'chagrin': return `Le cœur brisé, ${name} meurt de chagrin.`;
     case 'chasseur': return `Le Chasseur a tiré : ${name} s'effondre.`;
     case 'rouille': return `Cette nuit, ${name} a succombé à une blessure d'épée rouillée.`;
     case 'manuel': return `${name} quitte la partie.`;
