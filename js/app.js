@@ -426,9 +426,19 @@ function buildNight() {
 }
 
 // ————————————————————————— Résolution de la nuit —————————————————————————
+// Le joueur est-il sous la protection du Salvateur cette nuit ?
+// Elle bloque toute attaque de loup (meute, Grand Méchant Loup, Loup Blanc,
+// infection), mais ni la potion de mort, ni le chagrin d'amour.
+function isProtected(id) { return id != null && S.night?.actions.salvateur === id; }
+
 function resolveNight() {
   const A = S.night.actions;
   S.announce = { deaths: [], queue: [] };
+
+  // Si le narrateur est revenu en arrière pour changer la protection, un pouvoir
+  // dépensé sur un joueur finalement protégé n'a servi à rien : on le rend.
+  if (isProtected(A.infectTarget)) { A.infectTarget = null; S.flags.infectUsed = false; }
+  if (isProtected(A.sorciereSave)) { A.sorciereSave = null; S.flags.sorciereVieUsed = false; }
 
   if (A.salvateur != null) S.flags.lastProtected = A.salvateur; else S.flags.lastProtected = null;
   if (roleAlive('comedien')) S.flags.comedienNights = (S.flags.comedienNights || 0) + 1;
@@ -447,15 +457,15 @@ function resolveNight() {
 
   for (const v of victims) {
     const p = byId(v.id); if (!p || !p.alive) continue;
+    if (isProtected(v.id)) {
+      addLog(`🛡️ ${p.name} attaqué(e) mais protégé(e) par le Salvateur.`);
+      S.announce.queue.push({ type: 'info', text: `🛡️ ${p.name} a été protégé(e) par le Salvateur : aucune mort à annoncer pour cette attaque.` });
+      continue;
+    }
     if (A.infectTarget === v.id) {
       p.camp = 'loups'; p.infected = true;
       addLog(`🧟 ${p.name} a été infecté(e) : il/elle rejoint les Loups-Garous (secret).`);
       S.announce.queue.push({ type: 'info', text: `🧟 ${p.name} a été infecté(e) par l'Infect Père des Loups : PAS de mort à annoncer pour lui/elle. Il/elle se réveillera désormais avec les loups.` });
-      continue;
-    }
-    if (A.salvateur === v.id) {
-      addLog(`🛡️ ${p.name} attaqué(e) mais protégé(e) par le Salvateur.`);
-      S.announce.queue.push({ type: 'info', text: `🛡️ ${p.name} a été protégé(e) par le Salvateur : aucune mort à annoncer pour cette attaque.` });
       continue;
     }
     if (A.sorciereSave === v.id) {
@@ -472,7 +482,11 @@ function resolveNight() {
     killPlayer(v.id, v.cause);
   }
 
-  if (A.loup_blanc != null) killPlayer(A.loup_blanc, 'loup_blanc');
+  if (isProtected(A.loup_blanc)) {
+    const p = byId(A.loup_blanc);
+    addLog(`🛡️ ${p.name} attaqué(e) par le Loup Blanc mais protégé(e) par le Salvateur.`);
+    S.announce.queue.push({ type: 'info', text: `🛡️ ${p.name} a été protégé(e) par le Salvateur : aucune mort à annoncer pour l'attaque du Loup Blanc.` });
+  } else if (A.loup_blanc != null) killPlayer(A.loup_blanc, 'loup_blanc');
   if (A.sorciereKill != null) killPlayer(A.sorciereKill, 'sorciere');
 
   // Épée rouillée du Chevalier (contamination la nuit suivante)
@@ -511,7 +525,7 @@ function killPlayer(id, cause) {
   if (p.lover) {
     const partner = S.players.find(x => x.lover && x.id !== id && x.alive);
     if (partner) {
-      Q.push({ type: 'info', text: `💔 ${partner.name} était en couple avec ${p.name} : il/elle meurt de chagrin !` });
+      Q.push({ type: 'info', text: `💔 ${partner.name} était en couple avec ${p.name} : il/elle meurt de chagrin !${S.phase === 'night' && isProtected(partner.id) ? ' (La protection du Salvateur ne vaut que contre les loups, pas contre le chagrin.)' : ''}` });
       killPlayer(partner.id, 'chagrin');
     }
   }
@@ -783,7 +797,8 @@ const actions = {
     // Validation / effets de l'étape courante
     if (step.ui === 'pickMulti' && step.key === 'cupidon') {
       if (S.night.temp.length !== 2) { toast('Sélectionnez 2 amoureux (ou passez l’étape).'); return; }
-      S.night.temp.forEach(id => { const p = byId(id); if (p) p.lover = true; });
+      // Repart de zéro : si Cupidon corrige son choix via ←, l'ancien couple est oublié
+      S.players.forEach(p => { p.lover = S.night.temp.includes(p.id); });
       addLog(`💘 Amoureux : ${S.night.temp.map(id => byId(id)?.name).join(' ❤️ ')}`);
       S.night.temp = [];
     }
@@ -799,7 +814,7 @@ const actions = {
       addLog(`🛡️ Protégé cette nuit : ${byId(S.night.actions.salvateur)?.name}`);
     }
     if (step.key === 'loups' && S.night.actions.loups != null) {
-      addLog(`🐺 Victime des loups : ${byId(S.night.actions.loups)?.name}`);
+      addLog(`🐺 Les loups attaquent ${byId(S.night.actions.loups)?.name}`);
     }
     if (S.night.idx < S.night.steps.length - 1) { S.night.idx++; update(); }
   },
@@ -1444,6 +1459,9 @@ function renderVictory() {
     ${renderBoard()}`;
 }
 
+// Étapes de nuit où un loup attaque (bloquées par le Salvateur)
+const WOLF_ATTACKS = ['loups', 'gml', 'loup_blanc'];
+
 // ——— Sélecteur de joueurs (boutons) ———
 function pickButtons(step) {
   const selectedSingle = S.night?.actions[step.key];
@@ -1487,6 +1505,7 @@ function renderNight() {
       const sel = S.night.actions[step.key];
       body = `${pickButtons(step)}
         ${sel != null ? `<p>Choix : <b style="color:var(--accent)">${esc(byId(sel)?.name)}</b></p>` : ''}
+        ${WOLF_ATTACKS.includes(step.key) && isProtected(sel) ? `<p class="small">🛡️ Protégé(e) par le Salvateur : cette attaque échouera. N'en dites rien.</p>` : ''}
         ${step.optional ? `<button class="btn-sm btn-ghost" data-action="nightSkip">Ne désigne personne →</button>` : ''}`;
       break;
     }
@@ -1554,7 +1573,9 @@ function renderNight() {
     }
     case 'infect': {
       const victim = S.night.actions.loups != null ? byId(S.night.actions.loups) : null;
-      body = victim ? `
+      body = isProtected(victim?.id) ? `
+        <p>🛡️ <b>${esc(victim.name)}</b> est protégé(e) par le Salvateur : l'infection est impossible cette nuit. Faites non de la tête (il garde son pouvoir).</p>
+        <button class="btn-primary btn-big" data-action="nightNext">Continuer →</button>` : victim ? `
         <p>Victime des loups : <b>${esc(victim.name)}</b></p>
         <div class="grid2">
           <button class="btn-big" data-action="infectChoice" data-arg="no">Non, elle sera dévorée</button>
@@ -1565,8 +1586,10 @@ function renderNight() {
     }
     case 'sorciere': {
       const A = S.night.actions;
-      const victimIds = [A.loups, A.gml].filter(v => v != null && v !== A.infectTarget);
-      const victims = [...new Set(victimIds)].map(byId).filter(Boolean);
+      const attackedIds = [...new Set([A.loups, A.gml])].filter(v => v != null);
+      const savedBySalvateur = attackedIds.filter(isProtected).map(byId).filter(Boolean);
+      const victimIds = attackedIds.filter(v => v !== A.infectTarget && !isProtected(v));
+      const victims = victimIds.map(byId).filter(Boolean);
       const lifeUsed = S.flags.sorciereVieUsed && A.sorciereSave == null;
       const deathUsed = S.flags.sorciereMortUsed && A.sorciereKill == null;
       body = `
@@ -1574,6 +1597,7 @@ function renderNight() {
           ${victims.length
             ? `Montrez la (les) victime(s) : <b style="color:var(--danger)">${victims.map(p => esc(p.name)).join(' et ')}</b>`
             : 'Aucune victime des loups cette nuit (faites tout de même semblant de montrer quelqu’un ou secouez la tête).'}
+          ${savedBySalvateur.length ? `<p class="small muted" style="margin:.5rem 0 0">🛡️ ${savedBySalvateur.map(p => esc(p.name)).join(' et ')} : attaque bloquée par le Salvateur, ne le/la montrez pas.</p>` : ''}
         </div>
         <h3>🧪 Potion de vie ${lifeUsed ? '<span class="muted small">(déjà utilisée)</span>' : ''}</h3>
         ${!lifeUsed && victims.length ? `<div class="pick-list">
@@ -1680,14 +1704,15 @@ function renderStepInfo(step) {
 function renderNightRecap() {
   const A = S.night.actions;
   const lines = [];
-  if (A.loups != null) lines.push(`🐺 Victime des loups : <b>${esc(byId(A.loups)?.name)}</b>`);
+  const shield = id => isProtected(id) ? ' — 🛡️ protégé(e), ne meurt pas' : '';
+  if (A.loups != null) lines.push(`🐺 Attaqué(e) par les loups : <b>${esc(byId(A.loups)?.name)}</b>${shield(A.loups)}`);
   else lines.push('🐺 Les loups n’ont désigné personne.');
-  if (A.gml != null) lines.push(`🐗 Victime du Grand Méchant Loup : <b>${esc(byId(A.gml)?.name)}</b>`);
-  if (A.infectTarget != null) lines.push(`🧟 Infecté (ne meurt pas) : <b>${esc(byId(A.infectTarget)?.name)}</b>`);
+  if (A.gml != null) lines.push(`🐗 Attaqué(e) par le Grand Méchant Loup : <b>${esc(byId(A.gml)?.name)}</b>${shield(A.gml)}`);
+  if (A.infectTarget != null && !isProtected(A.infectTarget)) lines.push(`🧟 Infecté (ne meurt pas) : <b>${esc(byId(A.infectTarget)?.name)}</b>`);
   if (A.salvateur != null) lines.push(`🛡️ Protégé : <b>${esc(byId(A.salvateur)?.name)}</b>`);
-  if (A.sorciereSave != null) lines.push(`💚 Sauvé par la Sorcière : <b>${esc(byId(A.sorciereSave)?.name)}</b>`);
+  if (A.sorciereSave != null && !isProtected(A.sorciereSave)) lines.push(`💚 Sauvé par la Sorcière : <b>${esc(byId(A.sorciereSave)?.name)}</b>`);
   if (A.sorciereKill != null) lines.push(`☠️ Empoisonné : <b>${esc(byId(A.sorciereKill)?.name)}</b>`);
-  if (A.loup_blanc != null) lines.push(`🌕 Tué par le Loup Blanc : <b>${esc(byId(A.loup_blanc)?.name)}</b>`);
+  if (A.loup_blanc != null) lines.push(`🌕 Attaqué(e) par le Loup Blanc : <b>${esc(byId(A.loup_blanc)?.name)}</b>${shield(A.loup_blanc)}`);
   if (S.flags.chevalierRustId != null) lines.push(`⚔️ Mort par l'épée rouillée : <b>${esc(byId(S.flags.chevalierRustId)?.name)}</b>`);
   if ((A.flute || []).length) lines.push(`🪈 Charmés : ${A.flute.map(id => esc(byId(id)?.name)).join(', ')}`);
   if (A.corbeau != null) lines.push(`🐦‍⬛ Ciblé par le Corbeau : <b>${esc(byId(A.corbeau)?.name)}</b>`);
