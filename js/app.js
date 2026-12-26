@@ -312,42 +312,20 @@ function timerReset(key, secs) {
 function stopTimers() {
   Object.values(timers).forEach(t => { clearInterval(t.handle); t.running = false; });
 }
-function timerAdd(key, secs) { const t = timers[key]; if (!t) return; t.remaining += secs; timerPaint(key); }
+function timerAdd(key, secs) { const t = timers[key]; if (!t) return; t.remaining += secs; t.total = Math.max(t.total, t.remaining); timerPaint(key); }
 function timerPaint(key) {
-  const el = document.getElementById(`timer-${key}`);
-  const btn = document.getElementById(`timerbtn-${key}`);
-  const t = timers[key]; if (!el || !t) return;
-  el.textContent = fmtTime(t.remaining);
-  el.classList.toggle('warning', t.remaining <= 10 && t.remaining > 0);
-  if (btn) btn.textContent = t.running ? '⏸ Pause' : (t.remaining === 0 ? '🔁 Fini' : '▶️ Lancer');
+  const t = timers[key]; if (!t) return;
+  const low = t.remaining <= 10 && t.remaining > 0;
+  // Le grand affichage de l'écran du village suit le même minuteur
+  [`timer-${key}`, `timerbig-${key}`].forEach(id => {
+    const el = document.getElementById(id); if (!el) return;
+    el.textContent = fmtTime(t.remaining); el.classList.toggle('warning', low);
+  });
+  const btn = document.getElementById(`timerbtn-${key}`); if (btn) btn.innerHTML = timerLabel(t);
   const bar = document.getElementById(`timerbar-${key}`);
-  if (bar) {
-    bar.style.width = `${t.total ? Math.round((t.remaining / t.total) * 100) : 0}%`;
-    bar.classList.toggle('warning', t.remaining <= 10 && t.remaining > 0);
-  }
-  // Miroir grand format sur l'écran du village
-  const big = document.getElementById(`timerbig-${key}`);
-  if (big) {
-    big.textContent = fmtTime(t.remaining);
-    big.classList.toggle('warning', t.remaining <= 10 && t.remaining > 0);
-  }
+  if (bar) { bar.style.width = `${timerPct(t)}%`; bar.classList.toggle('warning', low); }
 }
 function fmtTime(s) { return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
-function timerHTML(key, secs, label) {
-  const t = timerEnsure(key, secs);
-  return `
-    <div class="center">
-      <div class="muted small">${esc(label)}</div>
-      <div class="timer-display ${t.remaining <= 10 && t.remaining > 0 ? 'warning' : ''}" id="timer-${key}">${fmtTime(t.remaining)}</div>
-      <div class="timer-bar"><i id="timerbar-${key}" style="width:${t.total ? Math.round((t.remaining / t.total) * 100) : 0}%" class="${t.remaining <= 10 && t.remaining > 0 ? 'warning' : ''}"></i></div>
-      <div class="row" style="justify-content:center">
-        <button class="btn-primary" id="timerbtn-${key}" data-action="timerToggle" data-arg="${key}">${t.running ? '⏸ Pause' : '▶️ Lancer'}</button>
-        <button class="btn-sm" data-action="timerAdd" data-arg="${key}">+30 s</button>
-        <button class="btn-sm btn-ghost" data-action="timerReset" data-arg="${key}">↺</button>
-      </div>
-    </div>`;
-}
-
 // ————————————————————————— Nuit : construction des étapes —————————————————————————
 function buildNight() {
   const n = S.nightNumber;
@@ -641,7 +619,7 @@ const actions = {
   },
   resumeGame() { S.screen = gameStarted() ? 'game' : 'players'; update(); },
   goHome() { S.screen = 'home'; update(); },
-  resetAll() { askConfirm('Abandonner la partie en cours et tout effacer ?', 'doResetAll'); },
+  resetAll() { S.showSettings = false; askConfirm('Abandonner la partie en cours et tout effacer ?', 'doResetAll'); },
   doResetAll() { stopTimers(); const keep = S.settings; S = defaultState(); S.settings = keep; update(); },
   confirmYes() { const c = confirmBox; confirmBox = null; if (c && actions[c.action]) actions[c.action](c.arg); else render(); },
   confirmNo() { confirmBox = null; render(); },
@@ -779,11 +757,6 @@ const actions = {
   showVillageScreen() { S.villageScreen = true; update(); },
   hideVillageScreen() { S.villageScreen = false; update(); },
   toggleSound() {
-    // conserve les durées saisies avant de re-rendre la modale
-    const d = +document.getElementById('set-debate')?.value;
-    const v = +document.getElementById('set-vote')?.value;
-    if (d > 0) S.settings.debateSec = Math.round(d * 60);
-    if (v > 0) S.settings.voteSec = v;
     S.settings.sound = !soundOn();
     update();
   },
@@ -801,6 +774,7 @@ const actions = {
   },
 
   // ——— Distribution ———
+  dealModeBack() { S.dealMode = null; update(); },
   setDealMode(m) { S.dealMode = m; update(); },
   redeal() { dealCards(); S.dealDone = []; S.dealShow = null; S.dealRevealed = false; update(); },
   dealShowPlayer(id) { S.dealShow = +id; S.dealRevealed = false; update(); },
@@ -948,8 +922,19 @@ const actions = {
     update();
   },
   skipCaptain() { addLog('👑 Pas de Capitaine élu.'); S.day.stage = 'debat'; update(); },
-  toVote() { stopTimers(); S.day.stage = 'vote'; timerReset('vote', S.settings.voteSec); playAmbience('bell'); update(); },
+  toVote() { stopTimers(); clearVotes(); S.day.stage = 'vote'; timerReset('vote', S.settings.voteSec); playAmbience('bell'); update(); },
   backToDebate() { stopTimers(); S.day.stage = 'debat'; update(); },
+  // Compteur de voix
+  voteAdd(id) { const v = S.day.votes ||= {}; v[id] = (v[id] || 0) + 1; update(); },
+  voteSub(id) { const v = S.day.votes ||= {}; v[id] = Math.max(0, (v[id] || 0) - 1); update(); },
+  voteCaptain(id) { S.day.captainVote = S.day.captainVote === +id ? null : +id; update(); },
+  voteValidate() {
+    const t = voteTally();
+    const counted = t.rows.filter(r => r.total);
+    if (t.hands && counted.length) addLog(`🗳️ Voix : ${counted.sort((a, b) => b.total - a.total).map(r => `${r.p.name} ${r.total}`).join(', ')}`);
+    S.day.tied = t.hands && t.leaders.length > 1 ? t.leaders.map(p => p.id) : [];
+    actions.voteResult(!t.hands ? 'none' : t.leaders.length > 1 ? 'tie' : t.leaders[0].id);
+  },
   voteResult(arg) {
     stopTimers();
     S.announce = { deaths: [], queue: [] };
@@ -1014,6 +999,7 @@ const actions = {
     S.flags.jugeUsed = true;
     addLog('⚖️ Le Juge Bègue déclenche un second vote immédiat (sans débat) !');
     S.day.voteRound++;
+    clearVotes();
     S.day.stage = 'vote';
     S.announce = { deaths: [], queue: [] };
     timerReset('vote', S.settings.voteSec);
@@ -1064,19 +1050,66 @@ const actions = {
   adminToggleCharm(id) { const p = byId(+id); if (p) p.charmed = !p.charmed; update(); },
   adminToggleLover(id) { const p = byId(+id); if (p) p.lover = !p.lover; update(); },
 
+  undo() {
+    const prev = undoStack.pop(); if (!prev) return;
+    stopTimers(); saveUndo();
+    S = { ...JSON.parse(prev), settings: S.settings, tab: S.tab, showSettings: false };
+    toastMsg = null; update();
+  },
+
   // ——— Réglages / minuteurs ———
   openSettings() { S.showSettings = true; update(); },
-  closeSettings() {
-    const d = +document.getElementById('set-debate')?.value;
-    const v = +document.getElementById('set-vote')?.value;
-    if (d > 0) S.settings.debateSec = Math.round(d * 60);
-    if (v > 0) S.settings.voteSec = v;
-    S.showSettings = false; update();
-  },
+  closeSettings() { S.showSettings = false; update(); },
+  setDebate(d) { changeDuration('debat', 'debateSec', +d, 30, 1800); },
+  setVote(d) { changeDuration('vote', 'voteSec', +d, 15, 600); },
   timerToggle(key) { timerToggle(key); },
   timerAdd(key) { timerAdd(key, 30); },
   timerReset(key) { timerReset(key, key === 'debat' ? S.settings.debateSec : S.settings.voteSec); },
 };
+
+// Dépouillement : mains levées + double voix du Capitaine + 2 voix du Corbeau.
+function voteTally() {
+  const votes = S.day.votes || {}, captain = S.players.find(p => p.capitaine && p.alive && !p.noVote);
+  const rows = alivePlayers().map(p => {
+    const n = votes[p.id] || 0, cap = !!captain && S.day.captainVote === p.id, crow = S.flags.corbeauTarget === p.id;
+    return { p, n, captain: cap, crow, total: n + (cap ? 2 : 0) + (crow ? 2 : 0) };
+  });
+  const top = Math.max(0, ...rows.map(r => r.total));
+  return {
+    rows, voters: alivePlayers().filter(p => !p.noVote).length,
+    hands: rows.reduce((s, r) => s + r.n + (r.captain ? 1 : 0), 0), // nombre de joueurs dont le vote est noté
+    leaders: top ? rows.filter(r => r.total === top).map(r => r.p) : [],
+  };
+}
+function clearVotes() { S.day.votes = {}; S.day.captainVote = null; S.day.tied = []; }
+
+function changeDuration(key, field, delta, min, max) {
+  const t = timers[key], fresh = t && !t.running && t.remaining === t.total;
+  S.settings[field] = Math.min(max, Math.max(min, S.settings[field] + delta));
+  if (fresh) timerReset(key, S.settings[field]);
+  update();
+}
+
+// ————————————————————————— Annuler —————————————————————————
+// Avant chaque action de jeu, on garde une copie complète de la partie.
+const UNDO_KEY = 'loupgarou_undo_v1', UNDO_MAX = 30;
+let undoStack = [];
+try { undoStack = JSON.parse(localStorage.getItem(UNDO_KEY)) || []; } catch (e) { /* rien à restaurer */ }
+const NO_UNDO = ['voteAdd', 'voteSub', 'voteCaptain', 'undo']; // le compteur a déjà son bouton « − »
+function saveUndo() { try { localStorage.setItem(UNDO_KEY, JSON.stringify(undoStack)); } catch (e) { /* stockage plein : l'annulation reste en mémoire */ } }
+// Ce qui compte comme un changement de la partie (ni l'onglet affiché, ni les réglages)
+function gameSnapshot() { return JSON.stringify({ ...S, tab: 0, showSettings: 0, villageScreen: 0, settings: 0 }); }
+
+// Point d'entrée de tous les boutons.
+function dispatch(name, arg) {
+  const fn = actions[name]; if (!fn) return;
+  if (S.screen !== 'game' || NO_UNDO.includes(name)) { const s = S; fn(arg); if (name === 'startGame' || (S !== s && !gameStarted())) resetUndo(); return; }
+  const before = JSON.stringify(S), key = gameSnapshot();
+  fn(arg);
+  if (!gameStarted()) resetUndo();
+  else if (gameSnapshot() !== key) { undoStack.push(before); undoStack = undoStack.slice(-UNDO_MAX); saveUndo(); render(); }
+}
+function resetUndo() { if (!undoStack.length) return; undoStack = []; saveUndo(); render(); }
 
 // Le village (ou le Capitaine qui départage) a désigné ce joueur.
 function eliminateByVote(id) {
@@ -1156,1068 +1189,11 @@ function goToStep(idx) {
 
 function curStep() { return S.night?.steps[S.night.idx]; }
 
-// ————————————————————————— Rendu —————————————————————————
-let lastView = null;
-function render() {
-  // Ambiance visuelle selon la phase (ciel étoilé la nuit, ambre le jour)
-  document.body.className = S.screen === 'game' ? `phase-${S.phase}` : 'phase-night';
-  updateWakeLock();
-  let html = '';
-  switch (S.screen) {
-    case 'home': html = renderHome(); break;
-    case 'players': html = renderPlayersSetup(); break;
-    case 'roles': html = renderRolesSetup(); break;
-    case 'deal': html = renderDeal(); break;
-    case 'game': html = renderGame(); break;
-    case 'stats': html = renderStats(); break;
-    case 'seating': html = renderSeating(); break;
-  }
-  if (S.villageScreen && S.screen === 'game') html = renderVillageScreen();
-  if (S.showSettings) html += renderSettings();
-  if (confirmBox) html += `
-    <div class="modal-backdrop">
-      <div class="modal center">
-        <p style="font-size:1.05rem">${esc(confirmBox.text)}</p>
-        <div class="grid2" style="margin-top:14px">
-          <button class="btn-big" data-action="confirmNo" style="margin-top:0">Annuler</button>
-          <button class="btn-big btn-danger" data-action="confirmYes" style="margin-top:0">Confirmer</button>
-        </div>
-      </div>
-    </div>`;
-  if (toastMsg) html += `<div class="toast" id="toast">${esc(toastMsg)}</div>`;
-  // Simple mise à jour du même écran : on garde les volets ouverts et on ne rejoue pas l'animation d'entrée
-  const view = [S.screen, S.tab, S.phase, S.night?.idx, S.day?.stage, S.announce.queue.length, S.victoryShown, S.villageScreen, S.dealMode, S.dealShow, S.dealRevealed].join('|');
-  const same = view === lastView;
-  const open = same ? [...$app.querySelectorAll('details')].map(d => d.open) : [];
-  lastView = view;
-  $app.classList.toggle('still', same);
-  $app.innerHTML = html;
-  if (same) $app.querySelectorAll('details').forEach((d, i) => { if (i in open) d.open = open[i]; });
-  bindActions();
-}
-
-function bindActions() {
-  $app.querySelectorAll('[data-action]').forEach(el => {
-    el.addEventListener('click', e => {
-      e.preventDefault();
-      const fn = actions[el.dataset.action];
-      if (fn) fn(el.dataset.arg);
-    });
-  });
-  const input = document.getElementById('newPlayerName');
-  if (input) input.addEventListener('keydown', e => { if (e.key === 'Enter') actions.addPlayer(); });
-}
-
-// ——— Accueil ———
-function renderHome() {
-  const hasGame = gameStarted() || S.players.length > 0; // partie lancée ou en préparation
-  const last = loadLastSetup();
-  return `
-    <div class="center" style="padding-top:6vh">
-      <div class="hero">
-        <div class="moon"></div>
-        <div class="wolf">🐺</div>
-      </div>
-      <h1 class="home-title">Loup-Garou</h1>
-      <p class="home-sub">Assistant du narrateur · Thiercelieux</p>
-      <div class="home-rule"></div>
-      ${hasGame ? `<button class="btn-primary btn-big" data-action="resumeGame">▶️ Reprendre la ${gameStarted() ? 'partie' : 'préparation'}</button>` : ''}
-      ${!hasGame && last?.players?.length ? `<button class="btn-primary btn-big" data-action="replayLast">🔁 Rejouer avec la même table (${last.players.length} joueurs)</button>` : ''}
-      <button class="btn-big ${hasGame || last?.players?.length ? '' : 'btn-primary'}" data-action="newGame">🌙 Nouvelle partie</button>
-      ${loadHistory().length ? `<button class="btn-big btn-ghost" data-action="toStats">📊 Historique & statistiques</button>` : ''}
-      <div class="spacer"></div>
-      <p class="muted small">L'app vous souffle quoi dire, qui appeler,<br>et compte les morts à votre place.</p>
-    </div>`;
-}
-
-// ——— Joueurs (setup) ———
-function renderPlayersSetup() {
-  return `
-    <div class="topbar">
-      <button class="btn-sm btn-ghost" data-action="goHome">← Accueil</button>
-      <span class="badge">Étape 1/3 — Joueurs</span>
-    </div>
-    <h2>👥 Les joueurs (${S.players.length})</h2>
-    <p class="muted small">Dans n'importe quel ordre — si un rôle a besoin des voisins de table, l'app vous le demandera au bon moment.</p>
-    <div class="row" style="margin:12px 0">
-      <input type="text" id="newPlayerName" placeholder="Prénom du joueur…" autocomplete="off">
-      <button class="btn-primary" data-action="addPlayer">＋</button>
-    </div>
-    ${renderRosterChips()}
-    ${S.players.map((p, i) => `
-      <div class="player-row">
-        <span class="num">${i + 1}.</span>
-        <span class="name">${esc(p.name)}</span>
-        <button class="btn-sm btn-ghost" data-action="removePlayer" data-arg="${p.id}">✕</button>
-      </div>`).join('')}
-    ${S.players.length >= 3 ? `<button class="btn-big btn-ghost" data-action="toSeating">🪑 Ordre de table ${S.seatingDone ? '✅' : '(facultatif)'}</button>` : ''}
-    ${S.players.length ? `<button class="btn-primary btn-big" data-action="toRoles">Choisir les personnages →</button>` : ''}
-  `;
-}
-
-// ——— Placement autour de la table : un tap par joueur, dans l'ordre ———
-function renderSeating() {
-  const n = S.players.length;
-  const done = S.seatTemp.length;
-  return `
-    <div class="topbar">
-      <button class="btn-sm btn-ghost" data-action="seatSkip">Passer (garder l'ordre actuel)</button>
-      <span class="badge">🪑 Ordre de table</span>
-    </div>
-    <h2>🪑 Qui est assis où ?</h2>
-    <div class="narrator-say">Touchez les prénoms <b>dans l'ordre des places</b>, en tournant dans le sens des aiguilles d'une montre. Commencez par n'importe qui.</div>
-    <p class="muted small">Utile uniquement pour les voisins de table : 🦊 Renard, 🐻 Montreur d'Ours, ⚔️ Chevalier. L'app calcule ensuite les voisinages toute seule.</p>
-    <div class="pick-list" style="margin-top:14px">
-      ${S.players.map(p => {
-        const idx = S.seatTemp.indexOf(p.id);
-        return `<button class="pick-btn seat-chip ${idx >= 0 ? 'picked' : ''}" data-action="seatTap" data-arg="${p.id}">
-          ${idx >= 0 ? `<span class="snum">${idx + 1}</span>` : ''}${esc(p.name)}
-        </button>`;
-      }).join('')}
-    </div>
-    <p class="muted small center">${done} / ${n} placés${done ? ' — retouchez un prénom pour le retirer' : ''}</p>
-    <div class="row">
-      <button class="btn-ghost" data-action="seatReset">↺ Recommencer</button>
-      <button class="btn-primary grow" data-action="seatValidate" ${done === n ? '' : 'disabled'}>✅ Valider l'ordre</button>
-    </div>
-  `;
-}
-
-// ——— Joueurs déjà enregistrés : ajout en un tap ———
-function renderRosterChips() {
-  const available = loadRoster().filter(n => !S.players.some(p => p.name === n));
-  if (!available.length) return '';
-  return `
-    <div class="panel" style="padding:12px 14px">
-      <div class="row-between">
-        <h3 style="margin:0">💾 Joueurs enregistrés</h3>
-        <span class="row">
-          <button class="btn-sm" data-action="addAllRoster">Tout ajouter</button>
-          <button class="btn-sm btn-ghost" data-action="clearRoster">Oublier</button>
-        </span>
-      </div>
-      <div class="pick-list" style="margin-bottom:0">
-        ${available.map(n => `
-          <span class="roster-chip">
-            <button class="pick-btn" data-action="addFromRoster" data-arg="${esc(n)}">＋ ${esc(n)}</button>
-            <button class="roster-x" data-action="removeFromRoster" data-arg="${esc(n)}" title="Retirer de la liste">×</button>
-          </span>`).join('')}
-      </div>
-    </div>`;
-}
-
-// ——— Rôles (setup) ———
-// Écran court : une ambiance, la composition obtenue, et le catalogue
-// des 30 personnages seulement pour qui veut ajuster carte par carte.
-function renderRolesSetup() {
-  const total = Object.values(S.roleCounts).reduce((a, b) => a + b, 0);
-  const n = S.players.length;
-  const ok = total === n;
-  const chosen = Object.entries(S.roleCounts).filter(([, c]) => c > 0);
-  const groups = [
-    ['🐺 Loups-Garous', ROLES.filter(r => r.camp === 'loups')],
-    ['🏡 Village', ROLES.filter(r => r.camp === 'village')],
-    ['🎭 Solitaires', ROLES.filter(r => r.camp === 'solo')],
-  ];
-  const stepper = (r, c) => `
-    <button class="btn-round btn-ghost" data-action="roleDec" data-arg="${r.id}" ${c ? '' : 'disabled'}>−</button>
-    <span class="count">${c}</span>
-    <button class="btn-round" data-action="roleInc" data-arg="${r.id}" ${c >= r.max ? 'disabled' : ''}>＋</button>`;
-
-  return `
-    <div class="topbar">
-      <button class="btn-sm btn-ghost" data-action="backToPlayers">← Joueurs</button>
-      <span class="badge">Étape 2/3 — Personnages</span>
-    </div>
-    <div class="counter-bar">
-      <span>Cartes : <span class="${ok ? 'ok' : 'ko'}">${total} / ${n}</span></span>
-      <span class="small ${ok ? 'ok' : 'muted'}">${ok ? '✓ prêt' : (total < n ? `il en manque ${n - total}` : `${total - n} en trop`)}</span>
-    </div>
-
-    <h3 class="section-title">1 · Choisissez une ambiance</h3>
-    <div class="style-grid">
-      ${GAME_STYLES.map(g => `
-        <button class="style-btn ${S.styleId === g.id ? 'active' : ''}" data-action="applyStyle" data-arg="${g.id}">
-          <span class="sicon">${g.icon}</span>
-          <span class="sname">${g.name}</span>
-          <span class="sdesc">${g.desc}</span>
-        </button>`).join('')}
-    </div>
-
-    <h3 class="section-title">2 · Votre composition</h3>
-    ${chosen.length ? chosen.map(([id, c]) => {
-      const r = roleById[id];
-      return `
-      <div class="role-line is-${r.camp}">
-        <span class="icon">${r.icon}</span>
-        <div class="info">
-          <div class="rname">${r.name}</div>
-          <div class="rshort">${r.short}</div>
-        </div>
-        ${stepper(r, c)}
-      </div>`;
-    }).join('') : '<p class="muted small">Touchez une ambiance ci-dessus — ou ajoutez les personnages un par un juste en dessous.</p>'}
-    ${chosen.length ? '<button class="btn-sm btn-ghost" data-action="roleClear">Tout vider</button>' : ''}
-
-    <details class="panel">
-      <summary>➕ Ajouter d'autres personnages <span class="muted small">(les 30 cartes)</span></summary>
-      ${groups.map(([title, roles]) => `
-        <h3 style="margin-top:12px">${title}</h3>
-        ${roles.map(r => {
-          const c = S.roleCounts[r.id] || 0;
-          return `
-          <div class="role-card is-${r.camp} ${c ? 'selected' : ''}">
-            <span class="icon">${r.icon}</span>
-            <div class="info">
-              <div class="rname">${r.name}${r.pair ? ` <span class="muted small">(×${r.pair})</span>` : ''}</div>
-              <div class="rshort">${r.short}</div>
-            </div>
-            ${stepper(r, c)}
-          </div>`;
-        }).join('')}
-      `).join('')}
-    </details>
-
-    <details class="panel">
-      <summary>🎲 Extensions ${S.buildingsEnabled || S.eventsEnabled ? '<span class="pill-on">actives</span>' : '<span class="muted small">(facultatif)</span>'}</summary>
-      <div class="row-between opt-row">
-        <div>
-          <b>🏘️ Le Village</b><br>
-          <span class="muted small">Chaque joueur reçoit aussi un bâtiment visible : Châtelain, Bailli, Tavernier, Barbier… les autres sont Fermiers.</span>
-        </div>
-        <button class="btn-sm ${S.buildingsEnabled ? 'btn-ok' : ''}" data-action="toggleBuildings">${S.buildingsEnabled ? '✅ Oui' : 'Activer'}</button>
-      </div>
-      <div class="row-between opt-row">
-        <div>
-          <b>🎴 Cartes Événements</b><br>
-          <span class="muted small">Certains matins, une carte bouscule le village : vote à l'aveugle, couvre-feu, vœu de silence…</span>
-        </div>
-        <button class="btn-sm ${S.eventsEnabled ? 'btn-ok' : ''}" data-action="toggleEvents">${S.eventsEnabled ? '✅ Oui' : 'Activer'}</button>
-      </div>
-    </details>
-
-    <button class="btn-primary btn-big" data-action="toDeal" ${ok ? '' : 'disabled'}>Distribuer les cartes →</button>
-    <div class="spacer"></div>
-  `;
-}
-
-// ——— Distribution ———
-function renderDeal() {
-  let body = '';
-  if (!S.dealMode) {
-    body = `
-      <p>Les cartes ont été mélangées et distribuées au hasard. Comment les révéler aux joueurs ?</p>
-      <button class="btn-big btn-primary" data-action="setDealMode" data-arg="phone">📱 Faire passer le téléphone<br><span class="small" style="font-weight:400">Chaque joueur regarde sa carte en secret</span></button>
-      <button class="btn-big" data-action="setDealMode" data-arg="list">📋 J'ai des cartes physiques<br><span class="small" style="font-weight:400">Je saisis qui a quelle carte</span></button>
-      <button class="btn-big btn-ghost" data-action="redeal">🔀 Re-mélanger</button>`;
-  } else if (S.dealMode === 'phone') {
-    if (S.dealShow != null) {
-      const p = byId(S.dealShow);
-      const r = roleById[p.roleId];
-      body = S.dealRevealed ? `
-        <div class="big-card">
-          <div class="icon">${r.icon}</div>
-          <div class="rname">${r.name}</div>
-          <p class="muted">${r.desc}</p>
-          ${p.roleId === 'abominable_sectaire' ? '<p class="small">🕯️ Le narrateur annoncera les 2 groupes au début de la partie.</p>' : ''}
-        </div>
-        <button class="btn-big btn-primary" data-action="dealHide">✅ J'ai vu ma carte, la cacher</button>` : `
-        <div class="center" style="padding-top:8vh">
-          <div style="font-size:4rem">🤫</div>
-          <h2>Passe le téléphone à<br><span style="color:var(--accent)">${esc(p.name)}</span></h2>
-          <p class="muted">Personne d'autre ne doit regarder l'écran.</p>
-          <button class="btn-big btn-primary" data-action="dealReveal">👁️ Voir ma carte</button>
-          <button class="btn-big btn-ghost" data-action="dealHide">Annuler</button>
-        </div>`;
-      return `<div class="topbar"><span class="badge">Distribution</span></div>${body}`;
-    }
-    const allDone = S.players.every(p => S.dealDone.includes(p.id));
-    body = `
-      <p class="muted small">Chaque joueur touche son nom, regarde sa carte en secret, puis rend le téléphone.</p>
-      ${S.players.map(p => `
-        <button class="deal-name-btn ${S.dealDone.includes(p.id) ? 'deal-done' : ''}" data-action="dealShowPlayer" data-arg="${p.id}">
-          <span>${esc(p.name)}</span><span>${S.dealDone.includes(p.id) ? '✅' : '🂠'}</span>
-        </button>`).join('')}
-      <button class="btn-big btn-ghost" data-action="redeal">🔀 Re-mélanger (tout recommencer)</button>
-      <button class="btn-big ${allDone ? 'btn-primary' : ''}" data-action="startGame">🌙 Commencer la partie</button>`;
-  } else {
-    // Mode liste : le narrateur voit / ajuste
-    const opts = Object.keys(S.roleCounts);
-    body = `
-      <p class="muted small">Distribuez vos cartes physiques puis reportez ici qui a quoi (ou gardez le tirage aléatoire proposé).</p>
-      ${S.players.map(p => `
-        <div class="player-row">
-          <span class="name">${esc(p.name)}</span>
-          <select data-pid="${p.id}" class="deal-select" style="max-width:55%">
-            ${opts.map(id => `<option value="${id}" ${p.roleId === id ? 'selected' : ''}>${roleById[id].icon} ${roleById[id].name}</option>`).join('')}
-          </select>
-        </div>`).join('')}
-      <p class="muted small">⚠️ Vérifiez que le nombre de chaque carte correspond à votre composition.</p>
-      <button class="btn-big btn-ghost" data-action="redeal">🔀 Re-mélanger</button>
-      <button class="btn-big btn-primary" data-action="startGame">🌙 Commencer la partie</button>`;
-  }
-  const buildingsPanel = S.buildingsEnabled ? `
-    <details class="panel" open>
-      <summary>🏘️ Bâtiments du Village (publics)</summary>
-      <p class="muted small">Posez les tuiles devant les joueurs. Ajustez ici si besoin :</p>
-      ${S.players.map(p => `
-        <div class="player-row">
-          <span class="name">${esc(p.name)}</span>
-          <select data-pid="${p.id}" class="building-select" style="max-width:55%">
-            ${BUILDINGS.map(b => `<option value="${b.id}" ${p.building === b.id ? 'selected' : ''}>${b.icon} ${b.name}</option>`).join('')}
-          </select>
-        </div>`).join('')}
-      <button class="btn-sm" data-action="dealBuildings">🔀 Rebattre les bâtiments</button>
-    </details>` : '';
-  const extra = `
-    ${buildingsPanel}
-    ${roleInPlay('voleur') ? `<div class="panel small">🃏 <b>Voleur en jeu</b> : préparez 2 cartes supplémentaires face cachée au centre de la table.</div>` : ''}
-    ${roleInPlay('comedien') ? `<div class="panel small">🎭 <b>Comédien en jeu</b> : préparez 3 cartes à pouvoir non distribuées, face visible.</div>` : ''}
-    ${roleInPlay('abominable_sectaire') ? `<div class="panel small">🕯️ <b>Abominable Sectaire en jeu</b> : annoncez à voix haute la séparation du village en 2 groupes (ex. : gauche / droite de la table).</div>` : ''}`;
-  return `
-    <div class="topbar">
-      <button class="btn-sm btn-ghost" data-action="backToRoles">← Personnages</button>
-      <span class="badge">Étape 3/3 — Distribution</span>
-    </div>
-    <h2>🂠 Distribution des cartes</h2>
-    ${extra}
-    ${body}`;
-}
-
-// ——— Écran de jeu ———
-function renderGame() {
-  const phaseBadge = S.phase === 'night'
-    ? `<span class="badge badge-night">🌙 Nuit ${S.nightNumber}</span>`
-    : S.phase === 'morning'
-      ? `<span class="badge badge-day">🌅 Aube</span>`
-      : `<span class="badge badge-day">☀️ Jour ${S.dayCount}</span>`;
-  let body = '';
-  const q = S.announce.queue[0];
-  if (S.winner && !S.winnerDismissed && !q && (S.victoryShown || !onAnnounceScreen())) body = renderVictory();
-  else if (S.tab === 'players') body = renderBoard();
-  else if (S.tab === 'log') body = renderLog();
-  else if (S.tab === 'help') body = renderHelp();
-  // Mort déclarée à la main en pleine nuit ou pendant le débat : on règle d'abord ses conséquences
-  else if (q && !onAnnounceScreen()) body = renderPrompt(q);
-  else body = S.phase === 'night' ? renderNight() : S.phase === 'morning' ? renderMorning() : renderDay();
-
-  return `
-    <div class="topbar">
-      <span class="title">🐺 Narrateur</span>
-      <span class="row">
-        ${phaseBadge}
-        <button class="btn-sm btn-ghost" data-action="openSettings">⚙️</button>
-        <button class="btn-sm btn-ghost" data-action="resetAll">✖</button>
-      </span>
-    </div>
-    ${body}
-    <div class="tabs">
-      <button class="tab-btn ${S.tab === 'flow' ? 'active' : ''}" data-action="setTab" data-arg="flow"><span class="ticon">🎬</span>Déroulé</button>
-      <button class="tab-btn ${S.tab === 'players' ? 'active' : ''}" data-action="setTab" data-arg="players"><span class="ticon">👥</span>Joueurs</button>
-      <button class="tab-btn ${S.tab === 'log' ? 'active' : ''}" data-action="setTab" data-arg="log"><span class="ticon">📜</span>Journal</button>
-      <button class="tab-btn ${S.tab === 'help' ? 'active' : ''}" data-action="setTab" data-arg="help"><span class="ticon">❓</span>Aide</button>
-    </div>`;
-}
-
-// ——— Victoire ———
-function renderVictory() {
-  const w = WINNER_INFO[S.winner];
-  return `
-    <div class="victory">
-      <div class="vicon">${w.icon}</div>
-      <h2>${w.title}</h2>
-      <p>${w.text}</p>
-      <div class="spacer"></div>
-      <button class="btn-big" data-action="shareRecap">📤 Partager le récit de la partie</button>
-      <button class="btn-primary btn-big" data-action="nextGame">🔁 Partie suivante (même table)</button>
-      <button class="btn-big" data-action="endGame">🎉 Terminer la partie</button>
-      <button class="btn-big btn-ghost" data-action="continueAnyway">Continuer quand même</button>
-    </div>
-    ${renderBoard()}`;
-}
-
-// Étapes de nuit où un loup attaque (bloquées par le Salvateur)
-const WOLF_ATTACKS = ['loups', 'gml', 'loup_blanc'];
-
-// ——— Sélecteur de joueurs (boutons) ———
-function pickButtons(step) {
-  const selectedSingle = S.night?.actions[step.key];
-  const multi = step.ui === 'pickMulti' || step.ui === 'flute';
-  let candidates = alivePlayers();
-  if (step.onlyWolves) candidates = candidates.filter(p => isWolfSide(p) && p.roleId !== 'loup_blanc');
-  // Règle officielle : les loups ne peuvent pas dévorer un des leurs
-  // (seul le Loup Blanc en a le pouvoir, lors de son réveil solitaire).
-  if (step.key === 'loups' || step.key === 'gml') candidates = candidates.filter(p => !isWolfSide(p));
-  if (step.key === 'salvateur' && S.flags.lastProtected != null) candidates = candidates.filter(p => p.id !== S.flags.lastProtected);
-  if (step.key === 'enfant_sauvage') candidates = candidates.filter(p => p.roleId !== 'enfant_sauvage');
-  if (step.ui === 'flute') candidates = candidates.filter(p => !p.charmed && p.roleId !== 'joueur_flute');
-  return `<div class="pick-list">
-    ${candidates.map(p => {
-      const picked = multi ? S.night.temp.includes(p.id) : selectedSingle === p.id;
-      return `<button class="pick-btn ${picked ? 'picked' : ''}" data-action="nightPick" data-arg="${p.id}">${esc(p.name)}</button>`;
-    }).join('')}
-  </div>`;
-}
-function promptPickButtons(actionName, exclude = []) {
-  return `<div class="pick-list">
-    ${alivePlayers().filter(p => !exclude.includes(p.id)).map(p =>
-      `<button class="pick-btn" data-action="${actionName}" data-arg="${p.id}">${esc(p.name)}</button>`).join('')}
-  </div>`;
-}
-
-// ——— Nuit ———
-function renderNight() {
-  const step = curStep();
-  if (!step) return '<div class="panel">Erreur : aucune étape.</div>';
-  const role = step.roleId ? roleById[step.roleId] : null;
-  const icon = step.icon || role?.icon || '🌙';
-  const title = step.title || role?.name || '';
-  const holder = role ? S.players.find(p => p.roleId === step.roleId && p.alive) : null;
-  let body = '';
-
-  switch (step.ui) {
-    case 'info':
-      body = '';
-      break;
-    case 'pick': {
-      const sel = S.night.actions[step.key];
-      body = `${pickButtons(step)}
-        ${sel != null ? `<p>Choix : <b style="color:var(--accent)">${esc(byId(sel)?.name)}</b></p>` : ''}
-        ${WOLF_ATTACKS.includes(step.key) && isProtected(sel) ? `<p class="small">🛡️ Protégé(e) par le Salvateur : cette attaque échouera. N'en dites rien.</p>` : ''}
-        ${step.optional ? `<button class="btn-sm btn-ghost" data-action="nightSkip">Ne désigne personne →</button>` : ''}`;
-      break;
-    }
-    case 'pickMulti':
-      body = `${pickButtons(step)}
-        <p class="muted small">Sélection : ${S.night.temp.map(id => esc(byId(id)?.name)).join(' + ') || '—'} (${S.night.temp.length}/${step.need})</p>`;
-      break;
-    case 'flute':
-      body = `${pickButtons(step)}
-        <p class="muted small">Charmés cette nuit : ${S.night.temp.map(id => esc(byId(id)?.name)).join(' + ') || '—'} (max 2)</p>
-        ${alivePlayers().some(p => p.charmed) ? `<p class="small">Déjà charmés : ${alivePlayers().filter(p => p.charmed).map(p => esc(p.name)).join(', ')}</p>` : ''}`;
-      break;
-    case 'voleur':
-      body = `
-        <p class="small muted">Si le Voleur échange sa carte, indiquez son nouveau rôle :</p>
-        <div class="pick-list">
-          ${ROLES.map(r => `<button class="pick-btn" data-action="voleurSwap" data-arg="${r.id}">${r.icon} ${r.name}</button>`).join('')}
-        </div>
-        <button class="btn-ok btn-big" data-action="nightNext">Il garde sa carte →</button>`;
-      break;
-    case 'comedien':
-      body = `<p class="muted small">Nuit ${(S.flags.comedienNights || 0) + 1}/3 du Comédien. Notez son pouvoir choisi, il s'applique jusqu'à la nuit prochaine.</p>`;
-      break;
-    case 'chienloup':
-      body = `
-        <div class="grid2">
-          <button class="btn-big" data-action="chienLoupChoice" data-arg="village">🏡 Reste Villageois</button>
-          <button class="btn-big btn-danger" data-action="chienLoupChoice" data-arg="loups">🐺 Devient Loup</button>
-        </div>`;
-      break;
-    case 'renard': {
-      const sel = S.night.actions[step.key];
-      let answer = '';
-      if (sel != null) {
-        const group = renardGroup(sel);
-        const hasWolf = group.some(isWolfSide);
-        answer = `
-          <div class="panel ${hasWolf ? 'panel-danger' : ''}">
-            Groupe flairé : <b>${group.map(p => esc(p.name)).join(', ')}</b><br>
-            Réponse à donner (hochement de tête) : <b style="font-size:1.2rem">${hasWolf ? '👍 OUI, un loup s’y trouve' : '👎 NON, aucun loup'}</b>
-            ${hasWolf ? '<p class="small muted">Le Renard garde son pouvoir.</p>' : '<p class="small muted">Le Renard perd son pouvoir.</p>'}
-          </div>`;
-      }
-      body = `
-        <p class="small muted">Le Renard désigne un joueur (le centre du groupe de 3) :</p>
-        ${pickButtons(step)}
-        ${answer}
-        ${sel == null ? `<button class="btn-sm btn-ghost" data-action="nightSkip">Il ne flaire pas cette nuit →</button>` : ''}`;
-      break;
-    }
-    case 'voyante': {
-      const sel = S.night.actions[step.key];
-      const target = sel != null ? byId(sel) : null;
-      body = `${pickButtons(step)}
-        ${target ? `<div class="big-card" style="padding:16px">
-          <div class="icon" style="font-size:2.5rem">${roleById[target.roleId].icon}</div>
-          <div class="rname" style="font-size:1.1rem">${esc(target.name)} est ${roleById[target.roleId].name}</div>
-          <p class="muted small">Montrez ce résultat à la Voyante d'un geste ou mimez la carte.</p>
-        </div>` : ''}
-        <button class="btn-sm btn-ghost" data-action="nightSkip">Elle ne regarde pas →</button>`;
-      break;
-    }
-    case 'infect': {
-      const victim = S.night.actions.loups != null ? byId(S.night.actions.loups) : null;
-      body = isProtected(victim?.id) ? `
-        <p>🛡️ <b>${esc(victim.name)}</b> est protégé(e) par le Salvateur : l'infection est impossible cette nuit. Faites non de la tête (il garde son pouvoir).</p>
-        <button class="btn-primary btn-big" data-action="nightNext">Continuer →</button>` : victim ? `
-        <p>Victime des loups : <b>${esc(victim.name)}</b></p>
-        <div class="grid2">
-          <button class="btn-big" data-action="infectChoice" data-arg="no">Non, elle sera dévorée</button>
-          <button class="btn-big btn-danger" data-action="infectChoice" data-arg="yes">🧟 Oui, l'infecter !</button>
-        </div>` : `<p class="muted">Aucune victime des loups cette nuit.</p>
-        <button class="btn-primary btn-big" data-action="nightNext">Continuer →</button>`;
-      break;
-    }
-    case 'sorciere': {
-      const A = S.night.actions;
-      const attackedIds = [...new Set([A.loups, A.gml])].filter(v => v != null);
-      const savedBySalvateur = attackedIds.filter(isProtected).map(byId).filter(Boolean);
-      const victimIds = attackedIds.filter(v => v !== A.infectTarget && !isProtected(v));
-      const victims = victimIds.map(byId).filter(Boolean);
-      const lifeUsed = S.flags.sorciereVieUsed && A.sorciereSave == null;
-      const deathUsed = S.flags.sorciereMortUsed && A.sorciereKill == null;
-      body = `
-        <div class="panel">
-          ${victims.length
-            ? `Montrez la (les) victime(s) : <b style="color:var(--danger)">${victims.map(p => esc(p.name)).join(' et ')}</b>`
-            : 'Aucune victime des loups cette nuit (faites tout de même semblant de montrer quelqu’un ou secouez la tête).'}
-          ${savedBySalvateur.length ? `<p class="small muted" style="margin:.5rem 0 0">🛡️ ${savedBySalvateur.map(p => esc(p.name)).join(' et ')} : attaque bloquée par le Salvateur, ne le/la montrez pas.</p>` : ''}
-        </div>
-        <h3>🧪 Potion de vie ${lifeUsed ? '<span class="muted small">(déjà utilisée)</span>' : ''}</h3>
-        ${!lifeUsed && victims.length ? `<div class="pick-list">
-          ${victims.map(p => `<button class="pick-btn ${A.sorciereSave === p.id ? 'picked' : ''}" data-action="sorciereSave" data-arg="${p.id}">💚 Sauver ${esc(p.name)}</button>`).join('')}
-        </div>` : ''}
-        <h3>☠️ Potion de mort ${deathUsed ? '<span class="muted small">(déjà utilisée)</span>' : ''}</h3>
-        ${!deathUsed ? `<div class="pick-list">
-          ${alivePlayers().filter(p => p.roleId !== 'sorciere').map(p =>
-            `<button class="pick-btn ${A.sorciereKill === p.id ? 'picked' : ''}" data-action="sorciereKillPick" data-arg="${p.id}">${esc(p.name)}</button>`).join('')}
-        </div>` : ''}
-        <p class="muted small">${A.sorciereSave != null ? `💚 Sauve ${esc(byId(A.sorciereSave)?.name)}. ` : ''}${A.sorciereKill != null ? `☠️ Empoisonne ${esc(byId(A.sorciereKill)?.name)}.` : ''}</p>`;
-      break;
-    }
-    case 'fin': {
-      body = renderNightRecap();
-      break;
-    }
-  }
-
-  const isLast = step.ui === 'fin';
-  const pct = Math.round(((S.night.idx + 1) / S.night.steps.length) * 100);
-  // L'ordre à l'écran suit les gestes réels : phrase à dire → action → phrase de clôture.
-  return `
-    <div class="step-bar"><i style="width:${pct}%"></i></div>
-    <div class="panel panel-accent">
-      <div class="step-header">
-        <span class="icon">${icon}</span>
-        <div>
-          <h2 style="margin:0">${title}</h2>
-          <span class="step-sub">${holder ? `${esc(holder.name)} · ` : ''}étape ${S.night.idx + 1}/${S.night.steps.length}</span>
-        </div>
-      </div>
-      <div class="narrator-say">« ${step.say} »</div>
-      ${body}
-      ${renderStepInfo(step)}
-      ${nightCloseLine(step)}
-      <div class="row" style="margin-top:14px">
-        <button class="btn-ghost" data-action="nightPrev" ${S.night.idx === 0 ? 'disabled' : ''}>←</button>
-        <div class="grow"></div>
-        ${isLast
-          ? `<button class="btn-primary" data-action="finishNight">🌅 Le village se réveille</button>`
-          : (['voleur', 'chienloup', 'infect'].includes(step.ui) ? '' : `<button class="btn-primary" data-action="nightNext">Suivant →</button>`)}
-      </div>
-    </div>
-    ${renderNightOrderPreview()}`;
-}
-
-// Formule de fin de tour à prononcer avant d'appeler le rôle suivant.
-function nightCloseLine(step) {
-  if (['intro', 'fin'].includes(step.key)) return '';
-  let line;
-  if (step.key === 'loups') line = 'Loups-Garous, rendormez-vous.';
-  else if (step.key === 'freres') line = 'Les Trois Frères, rendormez-vous.';
-  else if (step.key === 'soeurs') line = 'Les Deux Sœurs, rendormez-vous.';
-  else if (step.key === 'cupidon') line = 'Cupidon, rendors-toi. Amoureux, ouvrez les yeux, reconnaissez-vous… et rendormez-vous.';
-  else if (step.key === 'flute') line = 'Joueur de Flûte, rendors-toi. Joueurs charmés, réveillez-vous, reconnaissez-vous… et rendormez-vous.';
-  else {
-    const role = roleById[step.roleId];
-    if (!role) return '';
-    line = `${role.name}, rendors-toi.`;
-  }
-  return `<div class="say-then">Puis, pour clore : <b>« ${line} »</b></div>`;
-}
-
-// Annonce d'une mort, selon sa cause.
-function deathPhrase(name, cause) {
-  switch (cause) {
-    case 'vote': return `Le village a désigné ${name}.`;
-    case 'bouc': return `Égalité ! C'est ${name} qui paie pour tout le monde.`;
-    case 'chagrin': return `Le cœur brisé, ${name} meurt de chagrin.`;
-    case 'chasseur': return `Le Chasseur a tiré : ${name} s'effondre.`;
-    case 'rouille': return `Cette nuit, ${name} a succombé à une blessure d'épée rouillée.`;
-    case 'manuel': return `${name} quitte la partie.`;
-    default: return `Cette nuit, ${name} a été ${CAUSE_LABEL[cause]}.`;
-  }
-}
-
-// Ce que le narrateur doit dire à voix haute pour les annonces
-// (morts de la nuit ou résultat du vote) — rédigé mot à mot.
-function announceScript(context) {
-  const lines = [];
-  if (context === 'morning') {
-    lines.push('Il fait jour, tout Thiercelieux se réveille… sauf peut-être certains.');
-    if (!S.announce.deaths.length) lines.push('Cette nuit, personne n’est mort ! Le village peut souffler.');
-  }
-  S.announce.deaths.forEach(d => {
-    const p = byId(d.id);
-    lines.push(`${deathPhrase(esc(p.name), d.cause)} Sa carte est révélée : ${esc(p.name)} était ${roleById[p.roleId].name} !`);
-  });
-  if (context === 'vote' && !S.announce.deaths.length) lines.push('Personne n’est éliminé ce tour-ci. La méfiance grandit…');
-  return `<div class="narrator-say"><span class="say-label">À dire au village</span>${lines.map(l => `<p style="margin:.35rem 0 0">« ${l} »</p>`).join('')}</div>`;
-}
-
-// Phrase à dire pour les enchaînements (Chasseur, Capitaine…).
-function promptSay(q) {
-  const name = q.playerId != null ? byId(q.playerId)?.name : '';
-  if (q.type === 'chasseur') return `<div class="narrator-say">« ${esc(name)} était le Chasseur ! Dans un dernier souffle, il arme son fusil… ${esc(name)}, qui abats-tu ? »</div>`;
-  if (q.type === 'capitaine') return `<div class="narrator-say">« ${esc(name)} était notre Capitaine. Avant de nous quitter, il désigne son successeur. »</div>`;
-  return ''; // chevalier & infos : consignes secrètes, rien à annoncer
-}
-
-// Rappel du rôle appelé : le but tient sur une ligne toujours visible,
-// le pouvoir détaillé et le conseil au narrateur se déplient à la demande.
-function renderStepInfo(step) {
-  const role = roleById[step.briefRoleId || step.roleId];
-  if (!role) return step.help ? `<details class="step-info"><summary>💡 Conseil au narrateur</summary><p>${step.help}</p></details>` : '';
-  return `
-    <div class="role-goal">🎯 <b>Son but :</b> ${roleGoal(role)}</div>
-    <details class="step-info">
-      <summary>${role.icon} Pouvoir du ${role.name}${step.help ? ' & conseil' : ''}</summary>
-      <p>${role.desc}</p>
-      ${step.help ? `<p class="muted">💡 ${step.help}</p>` : ''}
-    </details>`;
-}
-
-function renderNightRecap() {
-  const A = S.night.actions;
-  const lines = [];
-  const shield = id => isProtected(id) ? ' — 🛡️ protégé(e), ne meurt pas' : '';
-  if (A.loups != null) lines.push(`🐺 Attaqué(e) par les loups : <b>${esc(byId(A.loups)?.name)}</b>${shield(A.loups)}`);
-  else lines.push('🐺 Les loups n’ont désigné personne.');
-  if (A.gml != null) lines.push(`🐗 Attaqué(e) par le Grand Méchant Loup : <b>${esc(byId(A.gml)?.name)}</b>${shield(A.gml)}`);
-  if (A.infectTarget != null && !isProtected(A.infectTarget)) lines.push(`🧟 Infecté (ne meurt pas) : <b>${esc(byId(A.infectTarget)?.name)}</b>`);
-  if (A.salvateur != null) lines.push(`🛡️ Protégé : <b>${esc(byId(A.salvateur)?.name)}</b>`);
-  if (A.sorciereSave != null && !isProtected(A.sorciereSave)) lines.push(`💚 Sauvé par la Sorcière : <b>${esc(byId(A.sorciereSave)?.name)}</b>`);
-  if (A.sorciereKill != null) lines.push(`☠️ Empoisonné : <b>${esc(byId(A.sorciereKill)?.name)}</b>`);
-  if (A.loup_blanc != null) lines.push(`🌕 Attaqué(e) par le Loup Blanc : <b>${esc(byId(A.loup_blanc)?.name)}</b>${shield(A.loup_blanc)}`);
-  if (S.flags.chevalierRustId != null) lines.push(`⚔️ Mort par l'épée rouillée : <b>${esc(byId(S.flags.chevalierRustId)?.name)}</b>`);
-  if ((A.flute || []).length) lines.push(`🪈 Charmés : ${A.flute.map(id => esc(byId(id)?.name)).join(', ')}`);
-  if (A.corbeau != null) lines.push(`🐦‍⬛ Ciblé par le Corbeau : <b>${esc(byId(A.corbeau)?.name)}</b>`);
-  return `<div class="panel">${lines.map(l => `<p>${l}</p>`).join('')}
-    <p class="muted small">L'app calculera les morts (protections, potions, Ancien…) à l'étape suivante.</p></div>`;
-}
-
-function renderNightOrderPreview() {
-  return `
-    <details class="panel">
-      <summary>📋 Ordre d'appel de cette nuit</summary>
-      ${S.night.steps.map((s, i) => {
-        const role = s.roleId ? roleById[s.roleId] : null;
-        return `<div class="order-item" style="${i === S.night.idx ? 'color:var(--accent);font-weight:700' : ''}">
-          <span class="onum">${i + 1}</span>
-          <span>${s.icon || role?.icon || ''} ${s.title || role?.name}</span>
-          ${i < S.night.idx ? '<span style="margin-left:auto">✅</span>' : ''}
-        </div>`;
-      }).join('')}
-    </details>`;
-}
-
-const VICTORY_BTN = '<button class="btn-primary btn-big" data-action="showVictory">🏆 Annoncer la victoire</button>';
-
-// Suite d'une mort à régler par le narrateur (Chasseur, Capitaine, Chevalier) ou information secrète.
-function renderPrompt(q) {
-  if (q.type === 'info') return `<div class="panel panel-accent"><p>${esc(q.text)}</p>
-    <button class="btn-primary btn-big" data-action="promptDismiss">Compris →</button></div>`;
-  if (q.type === 'chevalier') return `<div class="panel panel-danger"><p>${esc(q.text)}</p>
-    ${suggestLeftWolf(q.playerId)}
-    <div class="pick-list">${alivePlayers().filter(isWolfSide).map(p => `<button class="pick-btn" data-action="promptPick" data-arg="${p.id}">${esc(p.name)}</button>`).join('')}</div>
-    <button class="btn-sm btn-ghost" data-action="promptSkip">Aucun loup à contaminer</button></div>`;
-  const hunter = q.type === 'chasseur';
-  return `<div class="panel ${hunter ? 'panel-danger' : 'panel-accent'}">${promptSay(q)}<p class="muted small">${esc(q.text)}</p>${promptPickButtons('promptPick')}
-    <button class="btn-sm btn-ghost" data-action="promptSkip">${hunter ? 'Il ne tire pas' : 'Pas de successeur'}</button></div>`;
-}
-
-// ——— Aube (annonces) ———
-function renderMorning() {
-  const q = S.announce.queue[0];
-  const deaths = S.announce.deaths;
-  const prompt = q ? renderPrompt(q) : '';
-  const oursNote = renderOursNote();
-  return `
-    <h2>🌅 L'aube se lève sur Thiercelieux</h2>
-    ${announceScript('morning')}
-    ${deaths.length
-      ? deaths.map(d => {
-          const p = byId(d.id); const r = roleById[p.roleId];
-          return `<div class="death-item"><span class="dicon">💀</span>
-            <div><b>${esc(p.name)}</b> <span class="muted small">— révélez sa carte :</span> ${r.icon} <b>${r.name}</b></div></div>`;
-        }).join('')
-      : `<div class="no-death">🌞 Aucune mort cette nuit !</div>`}
-    ${prompt}
-    ${!q ? `
-      ${oursNote}
-      ${S.flags.corbeauTarget != null && byId(S.flags.corbeauTarget)?.alive ? `<div class="panel small">🐦‍⬛ Annoncez : <b>${esc(byId(S.flags.corbeauTarget)?.name)}</b> a été visé(e) par le Corbeau → il/elle commence le vote avec <b>2 voix contre lui/elle</b>.</div>` : ''}
-      ${renderEventPanel()}
-      ${S.winner && !S.winnerDismissed ? VICTORY_BTN : '<button class="btn-primary btn-big" data-action="toDay">☀️ Passer au jour (débat & vote)</button>'}` : ''}
-  `;
-}
-
-function suggestLeftWolf(chevalierId) {
-  const idx = S.players.findIndex(p => p.id === chevalierId);
-  if (idx < 0) return '';
-  const n = S.players.length;
-  for (let k = 1; k < n; k++) {
-    const p = S.players[(idx + k) % n];
-    if (p.alive && isWolfSide(p)) return `<p class="small muted">Suggestion (1er loup à sa gauche dans l'ordre de la table) : <b>${esc(p.name)}</b></p>`;
-  }
-  return '';
-}
-
-function renderOursNote() {
-  const ours = villagePower('montreur_ours');
-  if (!ours) return '';
-  const alive = alivePlayers();
-  const i = alive.findIndex(p => p.id === ours.id);
-  const neighbors = [alive[(i - 1 + alive.length) % alive.length], alive[(i + 1) % alive.length]].filter(p => p && p.id !== ours.id);
-  const growl = neighbors.some(isWolfSide);
-  return `<div class="panel small ${growl ? 'panel-danger' : ''}">🐻 Montreur d'Ours (voisins vivants : ${neighbors.map(p => esc(p.name)).join(', ')}) :
-    <b>${growl ? 'GROGNEZ — un loup est à côté de l’ours !' : 'silence, pas de loup adjacent.'}</b></div>`;
-}
-
-// ——— Jour ———
-function renderDay() {
-  const stage = S.day?.stage || 'debat';
-  const q = S.announce.queue[0];
-  let content = '';
-
-  if (stage === 'capitaine') {
-    content = `
-      <div class="panel panel-accent">
-        <h2>👑 Élection du Capitaine</h2>
-        <div class="narrator-say">« Le village doit élire son Capitaine. Sa voix comptera double et il tranchera les égalités. Faites vos campagnes, puis votez à main levée ! »</div>
-        ${promptPickButtons('electCaptain')}
-        <button class="btn-sm btn-ghost" data-action="skipCaptain">Jouer sans Capitaine</button>
-      </div>`;
-  } else if (stage === 'debat') {
-    const capitaine = S.players.find(p => p.capitaine && p.alive);
-    content = `
-      <div class="panel panel-accent">
-        <h2>💬 Débat du village</h2>
-        <div class="narrator-say">« Le débat est ouvert ! Qui accusez-vous ? »</div>
-        ${capitaine ? `<p class="small">👑 Capitaine : <b>${esc(capitaine.name)}</b> (voix double). C'est lui qui distribue la parole.</p>` : ''}
-        ${S.flags.corbeauTarget != null && byId(S.flags.corbeauTarget)?.alive ? `<p class="small">🐦‍⬛ Rappel : <b>${esc(byId(S.flags.corbeauTarget)?.name)}</b> part avec 2 voix contre lui/elle.</p>` : ''}
-        ${S.players.some(p => p.noVote && p.alive) ? `<p class="small">🤡 Ne vote(nt) pas : ${S.players.filter(p => p.noVote && p.alive).map(p => esc(p.name)).join(', ')}</p>` : ''}
-        ${timerHTML('debat', S.settings.debateSec, 'Temps de débat')}
-      </div>
-      ${renderEventPanel()}
-      ${renderBuildingsReminder()}
-      <button class="btn-primary btn-big" data-action="toVote">🗳️ Passer au vote →</button>
-      <button class="btn-big btn-ghost" data-action="showVillageScreen">📺 Écran du village (affichage public)</button>`;
-  } else if (stage === 'vote') {
-    content = `
-      <div class="panel panel-accent">
-        <h2>🗳️ Vote du village ${S.day.voteRound > 1 ? `<span class="badge">2e vote (Juge)</span>` : ''}</h2>
-        <div class="narrator-say">« À mon signal, désignez tous du doigt le joueur que vous accusez… 3, 2, 1, votez ! »</div>
-        ${timerHTML('vote', S.settings.voteSec, 'Temps de vote')}
-        <h3 style="margin-top:12px">Résultat : qui est désigné ?</h3>
-        ${promptPickButtons('voteResult')}
-        <div class="grid2">
-          <button data-action="voteResult" data-arg="tie">🤝 Égalité</button>
-          <button data-action="voteResult" data-arg="none">🕊️ Personne</button>
-        </div>
-        <button class="btn-sm btn-ghost" data-action="backToDebate">← Revenir au débat</button>
-        <button class="btn-sm btn-ghost" data-action="showVillageScreen">📺 Écran du village</button>
-      </div>`;
-  } else if (stage === 'captainDecides') {
-    content = `
-      <div class="panel panel-accent">
-        <h2>👑 Égalité — le Capitaine tranche</h2>
-        <p>Le Capitaine départage : qui est éliminé ?</p>
-        ${promptPickButtons('captainDecide')}
-        <button class="btn-sm btn-ghost" data-action="captainNoDecide">Personne n'est éliminé</button>
-      </div>`;
-  } else if (stage === 'servante') {
-    const dead = byId(S.day.pendingElimId);
-    const servante = playerWithRole('servante');
-    content = `
-      <div class="panel panel-accent">
-        <h2>🫖 Servante Dévouée</h2>
-        <p><b>${esc(dead?.name)}</b> va être éliminé(e). Avant de révéler sa carte, demandez :</p>
-        <div class="narrator-say">« Quelqu'un souhaite-t-il se dévoiler ? »</div>
-        <p class="small muted">La Servante (${esc(servante?.name)}) peut prendre la carte de l'éliminé et jouer son rôle (sans le révéler).</p>
-        <div class="grid2">
-          <button class="btn-big" data-action="servanteChoice" data-arg="no">Non, révéler la carte</button>
-          <button class="btn-big btn-primary" data-action="servanteChoice" data-arg="yes">🫖 Oui, elle échange</button>
-        </div>
-      </div>`;
-  } else { // result
-    const prompt = q ? renderPrompt(q) : '';
-    const jugeAvailable = villagePower('juge') && !S.flags.jugeUsed;
-    content = `
-      <h2>📣 Résultat du vote</h2>
-      ${announceScript('vote')}
-      ${S.announce.deaths.length
-        ? S.announce.deaths.map(d => {
-            const p = byId(d.id); const r = roleById[p.roleId];
-            return `<div class="death-item"><span class="dicon">💀</span>
-              <div><b>${esc(p.name)}</b> <span class="muted small">— révélez sa carte :</span> ${r.icon} <b>${r.name}</b></div></div>`;
-          }).join('')
-        : `<div class="no-death">Personne n'est éliminé ce tour-ci.</div>`}
-      ${prompt}
-      ${!q && S.winner && !S.winnerDismissed ? VICTORY_BTN : !q ? `
-        ${jugeAvailable ? `<button class="btn-big" data-action="jugeSecondVote">⚖️ Le Juge Bègue demande un 2e vote</button>` : ''}
-        <button class="btn-primary btn-big" data-action="toNight">🌙 La nuit tombe (Nuit ${S.nightNumber + 1})</button>` : ''}`;
-  }
-  return content;
-}
-
-// ——— Rappel des bâtiments (extension Le Village) ———
-function renderBuildingsReminder() {
-  if (!S.buildingsEnabled) return '';
-  const holders = alivePlayers().filter(p => p.building && p.building !== 'fermier');
-  if (!holders.length) return '';
-  return `
-    <details class="panel small">
-      <summary>🏘️ Bâtiments en jeu</summary>
-      ${holders.map(p => {
-        const b = buildingById[p.building];
-        return `<div class="order-item"><span>${b.icon}</span><div><b>${b.name}</b> — ${esc(p.name)}<br><span class="muted">${b.short}</span></div></div>`;
-      }).join('')}
-      <p class="muted" style="margin-top:8px">Appliquez les effets selon votre livret de règles.</p>
-    </details>`;
-}
-
-// ——— Historique & statistiques ———
-function renderStats() {
-  const h = loadHistory();
-  const agg = {};
-  h.forEach(g => g.players.forEach(p => {
-    const a = agg[p.name] || (agg[p.name] = { games: 0, wolf: 0, wins: 0 });
-    a.games++; if (p.wolf) a.wolf++; if (p.won) a.wins++;
-  }));
-  const rows = Object.entries(agg).sort((a, b) => b[1].games - a[1].games);
-  const WICON = { village: '🏡', loups: '🐺', amoureux: '💘', flute: '🪈', loup_blanc: '🌕', ange: '👼', personne: '💀' };
-  return `
-    <div class="topbar">
-      <button class="btn-sm btn-ghost" data-action="statsBack">← Accueil</button>
-      <span class="badge">📊 ${h.length} partie${h.length > 1 ? 's' : ''}</span>
-    </div>
-    <h2>📊 Statistiques des joueurs</h2>
-    <div class="panel" style="padding:10px 14px">
-      <div class="stats-row stats-head"><span>Joueur</span><span>Parties</span><span>🐺 Loup</span><span>🏆 Victoires</span></div>
-      ${rows.map(([name, a]) => `
-        <div class="stats-row">
-          <span><b>${esc(name)}</b>${a.wolf === 0 ? ' <span class="muted small">(jamais loup !)</span>' : ''}</span>
-          <span>${a.games}</span><span>${a.wolf}</span><span>${a.wins}</span>
-        </div>`).join('')}
-    </div>
-    <h2 style="margin-top:16px">📜 Parties passées</h2>
-    ${h.map((g, i) => {
-      const w = WINNER_INFO[g.winner] || { icon: '🏁', title: 'Fin de partie' };
-      return `
-      <details class="panel">
-        <summary>${w.icon} ${new Date(g.date).toLocaleDateString('fr-FR')} — ${w.title} <span class="muted small">(${g.players.length} joueurs, ${g.nights} nuit${g.nights > 1 ? 's' : ''})</span></summary>
-        ${g.players.map(p => `<div class="order-item"><span>${p.won ? '🏆' : p.alive ? '🙂' : '💀'}</span><span>${esc(p.name)} — ${roleById[p.roleId]?.icon || ''} ${roleById[p.roleId]?.name || ''}</span></div>`).join('')}
-        <button class="btn-sm" style="margin-top:8px" data-action="shareHistoryRecap" data-arg="${i}">📤 Partager le récit</button>
-      </details>`;
-    }).join('')}
-    <button class="btn-big btn-ghost" data-action="clearHistory">🗑️ Effacer l'historique</button>`;
-}
-
-// ——— Écran du village (affichage public, sans spoiler) ———
-function renderVillageScreen() {
-  const alive = alivePlayers();
-  const capitaine = S.players.find(p => p.capitaine && p.alive);
-  const timerKey = S.phase === 'day' && S.day?.stage === 'vote' ? 'vote' : 'debat';
-  const t = timers[timerKey];
-  const phaseLabel = S.phase === 'night' ? `🌙 Nuit ${S.nightNumber}` : S.phase === 'morning' ? '🌅 L’aube' : `☀️ Jour ${S.dayCount}`;
-  return `
-    <div class="village-screen">
-      <div class="vs-phase">${phaseLabel}</div>
-      ${S.phase === 'day' ? `
-        <div class="vs-timer" id="timerbig-${timerKey}">${t ? fmtTime(t.remaining) : '—'}</div>
-        <div class="vs-sub">${timerKey === 'vote' ? '🗳️ Vote en cours' : '💬 Débat du village'}</div>` : `
-        <div class="vs-timer" style="font-size:5rem">🌙</div>
-        <div class="vs-sub">Le village dort…</div>`}
-      ${capitaine ? `<div class="vs-cap">👑 Capitaine : <b>${esc(capitaine.name)}</b></div>` : ''}
-      <div class="vs-players">
-        ${S.players.map(p => `<span class="vs-p ${p.alive ? '' : 'vs-dead'}">${p.capitaine && p.alive ? '👑 ' : ''}${esc(p.name)}</span>`).join('')}
-      </div>
-      <div class="vs-count">${alive.length} villageois en vie</div>
-      <button class="btn-sm btn-ghost vs-exit" data-action="hideVillageScreen">✕ narrateur</button>
-    </div>`;
-}
-
-// ——— Cartes Événements ———
-function renderEventPanel() {
-  if (!S.eventsEnabled) return '';
-  const ev = S.flags.currentEvent ? eventById[S.flags.currentEvent] : null;
-  return `
-    <div class="panel ${ev ? 'panel-accent' : ''}">
-      ${ev ? `
-        <div class="row-between">
-          <h3 style="margin:0">🎴 Événement du jour</h3>
-          <button class="btn-sm btn-ghost" data-action="dismissEvent">✕</button>
-        </div>
-        <div class="event-card">
-          <span style="font-size:2rem">${ev.icon}</span>
-          <div><b>${ev.name}</b><br><span class="muted small">${ev.text}</span></div>
-        </div>` : `
-        <div class="row-between">
-          <span class="small muted">🎴 Cartes Événements activées — pimentez ce matin ?</span>
-          <button class="btn-sm" data-action="drawEvent">Tirer une carte</button>
-        </div>`}
-    </div>`;
-}
-
-// ——— Tableau des joueurs ———
-function renderBoard() {
-  const alive = alivePlayers().length;
-  const wolves = alivePlayers().filter(isWolfSide).length;
-  return `
-    <div class="row-between" style="margin-bottom:6px">
-      <h2>👥 Joueurs</h2>
-      <span class="muted small">${alive} vivants · 🐺 ${wolves} loups</span>
-    </div>
-    ${S.players.map(p => {
-      const r = roleById[p.roleId] || { icon: '❔', name: '—', camp: 'village' };
-      const camp = campOf(p);
-      const st = [
-        p.capitaine ? '👑' : '',
-        p.lover ? '❤️' : '',
-        p.charmed ? '🎶' : '',
-        p.infected ? '🧟' : '',
-        p.noVote ? '🤐' : '',
-        S.flags.modelId === p.id ? '🐒' : '',
-        S.flags.chevalierRustId === p.id ? '⚔️' : '',
-      ].filter(Boolean).join(' ');
-      return `
-      <div class="pboard-row ${p.alive ? '' : 'dead'}">
-        <span class="picon">${r.icon}</span>
-        <div class="pinfo">
-          <div class="pname">${esc(p.name)} <span class="status-icons">${st}</span></div>
-          <div class="prole">${r.name}${p.building ? ` · ${buildingById[p.building]?.icon} ${buildingById[p.building]?.name}` : ''} · <span class="camp-tag camp-${camp}">${CAMP_LABEL[camp] || camp}</span></div>
-        </div>
-        ${p.alive
-          ? `<button class="btn-sm btn-ghost" data-action="adminToggleCaptain" data-arg="${p.id}">👑</button>
-             <button class="btn-sm btn-danger" data-action="adminKill" data-arg="${p.id}">💀</button>`
-          : `<button class="btn-sm btn-ghost" data-action="adminRevive" data-arg="${p.id}">✨</button>`}
-      </div>`;
-    }).join('')}
-    <p class="muted small">💀 éliminer manuellement · ✨ ressusciter · 👑 capitaine —
-    ❤️ amoureux · 🎶 charmé · 🧟 infecté · 🤐 sans vote · 🐒 modèle de l'Enfant Sauvage</p>
-    <div class="panel small">
-      <b>Pouvoirs consommés :</b><br>
-      🧪 Potion de vie : ${S.flags.sorciereVieUsed ? '❌ utilisée' : '✅ disponible'} ·
-      ☠️ Potion de mort : ${S.flags.sorciereMortUsed ? '❌ utilisée' : '✅ disponible'}<br>
-      🧟 Infection : ${S.flags.infectUsed ? '❌ utilisée' : roleInPlay('infect_pere') ? '✅ disponible' : '—'} ·
-      👴 Résistance de l'Ancien : ${S.flags.ancienExtraUsed ? '❌ utilisée' : roleInPlay('ancien') ? '✅ disponible' : '—'}<br>
-      ⚖️ 2e vote du Juge : ${S.flags.jugeUsed ? '❌ utilisé' : roleInPlay('juge') ? '✅ disponible' : '—'} ·
-      🦊 Flair du Renard : ${S.flags.renardLost ? '❌ perdu' : roleInPlay('renard') ? '✅ actif' : '—'}
-      ${S.flags.ancienPowersLost ? '<br>⚠️ <b>Les villageois ont perdu leurs pouvoirs (mort de l\'Ancien) !</b>' : ''}
-    </div>`;
-}
-
-// ——— Journal ———
-function renderLog() {
-  return `
-    <h2>📜 Journal de partie</h2>
-    ${S.log.length ? [...S.log].reverse().map(l => `<div class="log-item"><span class="when">${l.when}</span>${esc(l.msg)}</div>`).join('') : '<p class="muted">Rien pour l’instant.</p>'}`;
-}
-
-// ——— Aide ———
-function renderHelp() {
-  const order = [
-    ['🃏 Voleur', 'Nuit 1 uniquement'],
-    ['🎭 Comédien', 'Nuits 1 à 3'],
-    ['💘 Cupidon puis les Amoureux', 'Nuit 1 uniquement'],
-    ['🐒 Enfant Sauvage (choix du modèle)', 'Nuit 1 uniquement'],
-    ['🐕 Chien-Loup (choix du camp)', 'Nuit 1 uniquement'],
-    ['👨‍👨‍👦 Trois Frères / 👭 Deux Sœurs', 'Nuit 1, puis parfois'],
-    ['🛡️ Salvateur', 'Chaque nuit'],
-    ['🔮 Voyante', 'Chaque nuit'],
-    ['🦊 Renard', 'Tant qu’il a son flair'],
-    ['🐺 Loups-Garous (+ 👧 Petite Fille espionne)', 'Chaque nuit'],
-    ['🧟 Infect Père des Loups', 'Après les loups, 1 fois'],
-    ['🐗 Grand Méchant Loup', 'Tant qu’aucun loup mort'],
-    ['🌕 Loup Blanc', 'Une nuit sur deux (nuits paires)'],
-    ['🧪 Sorcière', 'Chaque nuit'],
-    ['🪈 Joueur de Flûte', 'Chaque nuit'],
-    ['🐦‍⬛ Corbeau', 'Chaque nuit'],
-  ];
-  return `
-    <h2>❓ Aide-mémoire du narrateur</h2>
-    <details class="panel" open>
-      <summary>🌙 Ordre d'appel de la nuit</summary>
-      ${order.map((o, i) => `<div class="order-item"><span class="onum">${i + 1}</span><div>${o[0]}<br><span class="muted small">${o[1]}</span></div></div>`).join('')}
-    </details>
-    <details class="panel">
-      <summary>☀️ Déroulé du jour</summary>
-      <p>1. 🌅 Annonce des morts (révéler les cartes, gérer Chasseur / amoureux / Capitaine).</p>
-      <p>2. 🐻 Grognement du Montreur d'Ours si un loup est voisin.</p>
-      <p>3. 👑 Jour 1 : élection du Capitaine (voix double, tranche les égalités).</p>
-      <p>4. 💬 Débat (minuteur conseillé : 3-5 min).</p>
-      <p>5. 🗳️ Vote simultané au doigt, à votre signal (30-60 s).</p>
-      <p>6. ⚖️ Le Juge Bègue peut demander un 2e vote. 🐐 Égalité : le Bouc Émissaire meurt.</p>
-      <p>7. 🌙 La nuit retombe.</p>
-    </details>
-    <details class="panel">
-      <summary>🎴 Tous les personnages</summary>
-      ${ROLES.map(r => `
-        <div class="role-card is-${r.camp}">
-          <span class="icon">${r.icon}</span>
-          <div class="info">
-            <div class="rname">${r.name} <span class="camp-tag camp-${r.camp}">${CAMP_LABEL[r.camp]}</span> <span class="muted small">· ${r.ext}</span></div>
-            <div class="rshort">${r.desc}</div>
-          </div>
-        </div>`).join('')}
-    </details>
-    <details class="panel">
-      <summary>🏘️ Extension « Le Village » (bâtiments)</summary>
-      <p class="muted small">9 bâtiments posés face visible devant les joueurs, en plus de leur carte secrète : chacun exerce un métier au vu de tous. L'app suit qui possède quoi — appliquez les effets précis selon votre livret de règles.</p>
-      ${BUILDINGS.map(b => `
-        <div class="order-item">
-          <span style="font-size:1.3rem">${b.icon}</span>
-          <div><b>${b.name}</b> <span class="muted small">· jeton : ${b.token}${b.multi ? ' (plusieurs)' : ''}</span><br>
-          <span class="muted small">${b.short}</span></div>
-        </div>`).join('')}
-    </details>
-    <details class="panel">
-      <summary>🏆 Conditions de victoire</summary>
-      <p>🏡 <b>Village</b> : tous les loups (et solitaires) éliminés.</p>
-      <p>🐺 <b>Loups</b> : plus aucun villageois vivant.</p>
-      <p>💘 <b>Amoureux</b> : les 2 amoureux sont les derniers survivants.</p>
-      <p>🪈 <b>Joueur de Flûte</b> : tous les survivants sont charmés.</p>
-      <p>🌕 <b>Loup Blanc</b> : dernier survivant.</p>
-      <p>👼 <b>Ange</b> : éliminé au tout premier tour.</p>
-      <p>🕯️ <b>Abominable Sectaire</b> : son groupe est le seul survivant (à vérifier manuellement).</p>
-    </details>`;
-}
-
-// ——— Réglages ———
-function renderSettings() {
-  return `
-    <div class="modal-backdrop">
-      <div class="modal">
-        <h2>⚙️ Réglages</h2>
-        <p class="small">⏱️ Durée du débat (minutes)</p>
-        <input type="number" id="set-debate" min="1" max="30" value="${Math.round(S.settings.debateSec / 60)}">
-        <p class="small" style="margin-top:10px">🗳️ Durée du vote (secondes)</p>
-        <input type="number" id="set-vote" min="10" max="600" step="10" value="${S.settings.voteSec}">
-        <div class="row-between" style="margin-top:14px">
-          <span>🔊 Ambiances sonores<br><span class="muted small">Hurlement la nuit, aube, cloche du vote</span></span>
-          <button class="btn-sm ${soundOn() ? 'btn-ok' : ''}" data-action="toggleSound">${soundOn() ? '🔊 Activées' : '🔇 Coupées'}</button>
-        </div>
-        <button class="btn-primary btn-big" data-action="closeSettings">Enregistrer</button>
-      </div>
-    </div>`;
-}
-
 // ————————————————————————— Écouteur des <select> de distribution —————————————————————————
 document.addEventListener('change', e => {
   if (e.target.classList?.contains('deal-select')) {
     const p = byId(+e.target.dataset.pid);
-    if (p) { p.roleId = e.target.value; save(); }
+    if (p) { p.roleId = e.target.value; update(); }
   }
   if (e.target.classList?.contains('building-select')) {
     const p = byId(+e.target.dataset.pid);
@@ -2226,6 +1202,10 @@ document.addEventListener('change', e => {
 });
 
 // ————————————————————————— Démarrage —————————————————————————
+// Toucher le fond ferme la fenêtre du bas
+document.addEventListener('click', e => {
+  if (e.target.classList?.contains('backdrop')) dispatch(confirmBox ? 'confirmNo' : 'closeSettings');
+});
 (function init() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);

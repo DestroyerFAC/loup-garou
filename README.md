@@ -12,6 +12,8 @@ Aucune installation, aucun serveur : ouvrez simplement `index.html` dans un navi
 - **🌙 Nuit guidée** : l'app dit au narrateur **qui appeler, dans quel ordre, et quoi dire**, avec les phrases types. Les actions (victime des loups, potions, protection, infection…) sont saisies en 1 tap.
 - **🌅 Aube automatique** : les morts sont calculées (Salvateur, potion de vie, résistance de l'Ancien, infection…) et les enchaînements gérés pas à pas : tir du Chasseur, mort de chagrin des amoureux, succession du Capitaine, épée rouillée du Chevalier, transformation de l'Enfant Sauvage, grognement de l'ours…
 - **☀️ Jour** : élection du Capitaine, **minuteurs de débat et de vote** (réglables, avec bip), résolution du vote : égalité → Bouc Émissaire ou Capitaine, Idiot du Village gracié, Servante Dévouée, 2ᵉ vote du Juge Bègue, rappel des +2 voix du Corbeau.
+- **🗳️ Compteur de voix** : un toucher par voix ; la double voix du Capitaine et les 2 voix du Corbeau sont ajoutées, les égalités repérées.
+- **↶ Annuler** : revient en arrière sur les 30 dernières actions, même un vote validé avec ses morts en chaîne, même après rechargement.
 - **🏆 Victoires détectées** : Village, Loups, Amoureux, Joueur de Flûte, Loup Blanc, Ange.
 - **🏘️ Option « Le Village »** : les 9 bâtiments de l'extension (Châtelain, Bailli, Tavernier, Barbier, Boulanger, Institutrice, Rebouteux, Confesseur, Fermiers) attribués aléatoirement ou à la main, affichés sur le tableau des joueurs avec rappel pendant le jour.
 - **🎴 Cartes Événements** (option) : inspirées de la Nouvelle Lune, tirées au matin pour bousculer le village (vote à l'aveugle, couvre-feu, vœu de silence…).
@@ -36,7 +38,14 @@ Peut aussi être hébergée telle quelle sur GitHub Pages (aucun build nécessai
 
 ```
 index.html      — point d'entrée
-css/style.css   — thème sombre « nuit de Thiercelieux », mobile-first
+css/style.css   — thème : nuit sombre, aube rosée, jour clair
+fonts/          — polices embarquées (licence OFL)
 js/roles.js     — données des 30 personnages + suggestions de composition
-js/app.js       — moteur de jeu (nuit/jour, morts, cascades, victoires) + interface
+js/icons.js     — icônes embarquées
+js/ui.js        — tous les écrans
+js/app.js       — moteur de jeu (nuit/jour, morts, votes, annulation, victoires)
 ```
+
+## Crédits
+
+Icônes : [game-icons.net](https://game-icons.net) (Lorc, Delapouite et contributeurs, CC BY 3.0) et [Tabler Icons](https://tabler.io/icons) (MIT). Polices : Figtree et Grenze Gotisch (SIL OFL 1.1).

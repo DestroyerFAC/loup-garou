@@ -1,7 +1,8 @@
 // Service worker : l'app fonctionne hors ligne (réseau d'abord, cache en secours).
-const CACHE = 'loupgarou-v1';
+const CACHE = 'loupgarou-v2';
 const ASSETS = [
-  '.', 'index.html', 'css/style.css', 'js/roles.js', 'js/app.js',
+  '.', 'index.html', 'css/style.css', 'js/roles.js', 'js/icons.js', 'js/ui.js', 'js/app.js',
+  'fonts/figtree.woff2', 'fonts/figtree-ext.woff2', 'fonts/grenze-gotisch.woff2',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 
